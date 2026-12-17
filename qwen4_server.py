@@ -41,7 +41,7 @@ def main():
     options = parser.parse_args()
 
     if "hark_guard" not in sys.modules:
-        sys.exit("hark_guard is not installed in this Python environment: refusing to start the model server (run: hark setup)")
+        sys.exit("hark_guard is not installed in this Python environment: refusing to start the model server (run: ./hark setup --full)")
     os.makedirs(options.state, exist_ok=True)
     if not os.path.exists(options.key_file):             # made here, so that MTPLX never prints it
         handle = os.open(options.key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)

@@ -15,3 +15,6 @@ previous/
 next/
 *.before-*
 .DS_Store
+# left by an interrupted or logged "hark setup"
+mtplx/src.tmp/
+setup.log

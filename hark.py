@@ -733,7 +733,7 @@ class Recorder:
 
 def shim():
     if not LIBRARY.exists():
-        raise RuntimeError("the speech library is not built yet — run: hark setup")
+        raise RuntimeError("the speech library is not built yet — run: ./hark setup")
     library = ctypes.CDLL(str(LIBRARY))
     samples, text = ctypes.POINTER(ctypes.c_float), ctypes.c_char_p
     try:
@@ -743,7 +743,7 @@ def shim():
             run.restype, run.argtypes = ctypes.c_int, [ctypes.c_void_p, samples, ctypes.c_int, *extra, text, ctypes.c_int]
         library.hark_warm.restype, library.hark_warm.argtypes = None, [ctypes.c_void_p]
     except AttributeError:
-        raise RuntimeError("the speech library is older than this Hark — run: hark setup") from None
+        raise RuntimeError("the speech library is older than this Hark — run: ./hark setup") from None
     return library
 
 
@@ -762,7 +762,7 @@ class Whisper:
 
     def __init__(self, config):
         if not config.model.exists():
-            raise RuntimeError(f"no Whisper model at {config.model} — run: hark setup")
+            raise RuntimeError(f"no Whisper model at {config.model} — run: ./hark setup")
         self.library = shim()
         self.context = self.library.hark_whisper_init(str(config.model).encode(), 1)
         if not self.context:
@@ -797,7 +797,7 @@ class Parakeet:
 
     def __init__(self, config):
         if not config.parakeet_model.exists():
-            raise RuntimeError(f"no Parakeet model at {config.parakeet_model} — run: hark setup")
+            raise RuntimeError(f"no Parakeet model at {config.parakeet_model} — run: ./hark setup")
         self.library = shim()
         self.context = self.library.hark_parakeet_init(str(config.parakeet_model).encode(), 1)
         if not self.context:
@@ -1829,7 +1829,7 @@ class Hark:
         start = time.monotonic()
         try:
             self.polisher = load_polisher(self.config)
-            label = getattr(self.polisher, "label", "ready") if self.polisher else ("not installed — run: hark setup" if self.config.cleanup_model else "off")
+            label = getattr(self.polisher, "label", "ready") if self.polisher else ("not installed — run: ./hark setup --light" if self.config.cleanup_model else "off")
             on_main(self.loaded, "polisher", label, None, time.monotonic() - start)
         except Exception as problem:
             on_main(self.loaded, "polisher", None, problem, 0.0)
@@ -2705,6 +2705,14 @@ def history(count):
     return 0
 
 
+def setup_tier():
+    """What `hark setup` was last asked to install ("full", "light" or "speech"), or "" when it has not run."""
+    try:
+        return (HOME / "models/.tier").read_text().strip()
+    except OSError:
+        return ""
+
+
 def doctor(config):
     """Status checks only: nothing here opens the microphone or shows a permission prompt."""
     problems = 0
@@ -2729,7 +2737,7 @@ def doctor(config):
         stale = ""
     except Exception as problem:
         stale = str(problem)
-    report(not stale, "Speech library", stale or "built", "hark setup")
+    report(not stale, "Speech library", stale or "built", "run: ./hark setup")
     fits = config.language.strip().lower() in Parakeet.LANGUAGES
     if config.engine == "parakeet" and not fits:
         report(False, "Engine", f"Parakeet does not know the language “{config.language}”", 'set engine = "auto" or "whisper"')
@@ -2738,15 +2746,23 @@ def doctor(config):
         if path.exists():
             report(True, f"Speech model, {name}", f"{path} ({path.stat().st_size // 1_000_000} MB)")
         elif needed:
-            report(False, f"Speech model, {name}", f"missing: {path}", "hark setup")
+            report(False, f"Speech model, {name}", f"missing: {path}", "run: ./hark setup")
         elif config.engine == "auto":
             print(f"  Speech model, {name}: not installed ({'short phrases get no second opinion' if name == 'Whisper' else 'not used for this language'})")
+    tier = setup_tier()      # what `hark setup` was asked to install: full, light, speech, or "" before the first setup
+    if Path(config.cleanup_model or "/") not in [HOME / name for name in CLEANUP_MODELS]:
+        tier = ""            # a folder of the user's own choosing: setup has no say about it
     if not config.cleanup_model:
         print("  Clean-up model: switched off (cleanup_model = \"\")")
     elif Path(config.cleanup_model).exists():
         problem = cleanup_problem(config.cleanup_model)
+        qwen = (Path(config.cleanup_model) / "mtplx_runtime.json").is_file()
         if problem:
-            report(False, "Clean-up model", f"{config.cleanup_model} is there but cannot be used: {problem}")
+            report(False, "Clean-up model", f"{config.cleanup_model} is there but cannot be used: {problem}",
+                   "run: ./hark setup --full" if qwen else "run: ./hark setup --light")
+        elif tier == "full" and not qwen:
+            report(False, "Clean-up model", f"Qwen 4 was chosen at setup but is not installed yet; the small model is used meanwhile ({config.cleanup_model})",
+                   "run: ./hark setup --full   (it continues the download)")
         else:
             report(True, "Clean-up model (tidies dictations, runs commands)", str(config.cleanup_model))
             if (Path(config.cleanup_model) / "mtplx_runtime.json").is_file():
@@ -2755,8 +2771,12 @@ def doctor(config):
                 print(f"    {qwen4.NAME}, {qwen4.CREDIT}. Its server (port {qwen4.PORT}, this Mac only) is "
                       + {"ready": "up", "loading": "loading the model", "down": "not running: Hark starts it, and it takes about a minute and a half",
                          "foreign": "NOT ours: something else answers on that port"}[state])
+    elif tier in ("full", "light"):
+        report(False, "Clean-up model", f"not installed yet ({config.cleanup_model}); until then dictations are tidied by rule and voice commands are off",
+               f"run: ./hark setup --{tier}   (it continues where it stopped)")
     else:
-        print(f"  Clean-up model: not installed ({config.cleanup_model}) — dictations are tidied by rule, voice commands are off; 'hark setup' installs it")
+        print(f"  Clean-up model: not installed — dictations are tidied by rule, voice commands are off. To add one: "
+              f"./hark setup --light (4 GB download, 16 GB of memory) or ./hark setup --full (37 GB download, 48 GB of memory)")
     report(True, "Config", str(CONFIG) if CONFIG.exists() else f"defaults (no {CONFIG})")
     board = NSPasteboard.generalPasteboard()
     blind = config.restore_clipboard and board.respondsToSelector_("accessBehavior") and board.accessBehavior() != 2

@@ -1,5 +1,17 @@
 # Hark
 
+    git clone https://github.com/Noir-Lime/Hark.git ~/hark && cd ~/hark
+    ./hark setup
+    ./hark start
+
+Then two switches in System Settings ([Setup](#setup), steps 3 and 4). Having an AI agent do it? Tell it
+"set up Hark" in this folder: [AGENTS.md](AGENTS.md) is written for it.
+
+**On a Mac managed by a company** (binary allowlisting such as Santa, or other endpoint software): Hark has
+no program of its own. It runs as scripts in Python plus libraries that are compiled on your Mac and loaded
+into that Python. Check with your IT that this is acceptable before you use it; see
+[Why it is built this way](#why-it-is-built-this-way).
+
 Local push-to-talk dictation for macOS, in the spirit of Wispr Flow. Hold **fn**, speak, release — the
 text appears at your cursor, in any app, already tidied: fillers gone, corrections applied, punctuation
 fixed. Nothing leaves the Mac: speech recognition and the language model both run on its GPU.
@@ -53,47 +65,75 @@ Start it from the terminal app that holds the permissions (see below). Hark quit
 
 ## Setup
 
-1. Install Python 3.12 or newer from [python.org](https://www.python.org/downloads/macos/).
-2. `./hark setup` — creates `.venv` (PyObjC, MLX), compiles whisper.cpp into a library (about a minute,
-   needs the Xcode Command Line Tools), and downloads the models with their checksums verified: 2.3 GB
-   of speech models and the 4.0 GB clean-up model (converted on the spot to a 3.2 GB MLX folder).
-   `HARK_NO_CLEANUP=1 ./hark setup` skips the clean-up model; Hark then tidies by rule only.
-3. `./hark start`, then allow the **Microphone** prompt and enable your terminal app under
-   **System Settings → Privacy & Security → Accessibility**.
+Needs an Apple Silicon Mac with macOS 14 or later. No sudo, no Homebrew.
+
+1. Have Python 3.12 to 3.14 (from [python.org](https://www.python.org/downloads/macos/)) and the Xcode
+   Command Line Tools (`xcode-select --install`). Setup tells you if one is missing.
+2. `./hark setup` — one command, safe to run again: it skips what is in place, continues a download that
+   was cut off, and checks every model file against a pinned size and SHA-256. It picks one of three sizes
+   from this Mac's memory and says which; an option overrides it:
+
+   | | For | Download | Disk | Memory in use | Clean-up |
+   | --- | --- | --- | --- | --- | --- |
+   | `./hark setup --full` | 48 GB of memory or more | 39 GB | 40 GB | 29 GB | Qwen 4 (35B-A3B) |
+   | `./hark setup --light` | 16 GB or more | 6.3 GB | 6 GB | 6.6 GB | Nanbeige4.3-3B |
+   | `./hark setup --speech` | 8 GB or more | 2.3 GB | 3 GB | 2.8 GB | by rule only, no voice commands |
+
+   `./hark setup --dry-run` changes nothing: it lists every step with its source, size and target and checks
+   that each source answers. What the steps are: a Python environment (`.venv`: PyObjC, MLX), whisper.cpp
+   compiled into a library (about a minute), the speech models (2.3 GB), and then either the small clean-up
+   model (4.0 GB, converted on the spot to a 3.2 GB MLX folder) or everything for Qwen 4: MTPLX 3.1.0's
+   source, its own Python environment, its native engine compiled as a Python extension module, and the
+   36.5 GB model. Each source and its pin: `requirements.txt`, `mtplx/requirements.txt`, `whisper/build.sh`,
+   `model_install.py`, `mtplx/sources.json`.
+3. `./hark start` (or double-click **Start Hark.command**), then allow the **Microphone** prompt and enable
+   your terminal app under **System Settings → Privacy & Security → Accessibility**.
 4. **System Settings → Keyboard → "Press 🌐 key to" → Do Nothing**, otherwise releasing fn also opens
    the emoji picker or switches input source.
 
-`hark doctor` tells you which of these is still missing. Memory in use: about 29 GB with Qwen 4 (26 GB for
-its server, 2.8 GB for Hark itself), about 6.6 GB with the small clean-up model, 2.8 GB with none.
+`./hark doctor` tells you which of these is still missing, with the command or setting that fixes it.
+To go to a smaller size later: `./hark stop`, `./hark setup --light`, and remove the bigger model's folder
+(`models/qwen4-mtplx`; Hark uses the best model it finds).
 
-**Qwen 4 is not installed by `hark setup` yet.** On this Mac it was put in place by hand, and Hark uses it
-whenever these exist (`cleanup_model = "auto"`, the default; see "The clean-up model" below):
+## Limits
 
-    mtplx/src/            MTPLX 3.1.0 source (commit e7d32597), unchanged
-    mtplx/venv/           its own Python environment (mtplx/requirements.txt, from the package index)
-    mtplx/build_engine.sh builds MTPLX's native engine as a Python extension module with clang++
-    models/qwen4-mtplx/pack/                the model pack (33 GB) from huggingface.co/Youssofal/Qwen4-35B-A3B-MTPLX-Bare-Speed
-    models/qwen4-mtplx/pack/block_drafter/  the draft model (0.8 GB) from huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2
-
-plus two lines in `mtplx/venv/lib/python3.*/site-packages/hark.pth` (the path of `mtplx/src`, and
-`import hark_guard`) and a copy of `qwen4_guard.py` next to it under the name `hark_guard.py`.
+- Apple Silicon and macOS 14 or later only. Tested on one machine: an M5 Pro with 48 GB, macOS 27, Python
+  3.14. The `--light` and `--speech` sizes and Python 3.12 and 3.13 are expected to work and are less tried.
+- The full size keeps about 29 GB of memory in use all the time Hark runs, and needs 40 GB of disk.
+- Hark has no identity of its own: its permissions belong to the terminal app it was started from, it stops
+  when that app quits, and it has to be started again after a login (`./hark autostart on` does that for
+  one terminal app).
+- Setup needs github.com, huggingface.co and a Python package index to be reachable. There is no offline
+  installer. Models are fetched one file after the other; the full size takes as long as 39 GB take on
+  your line.
+- The speech library is tuned to the processor it was compiled on: run `./hark setup` on each Mac instead
+  of copying the folder.
+- The clean-up model can still get a sentence wrong. The guard throws away answers that add or change
+  content, but not every bad edit is caught; `cleanup = "none"` types exactly what was heard.
+- Nothing is signed or notarised, there is no app bundle and no updater: updating is `git pull` and
+  `./hark setup`.
 
 ## Why it is built this way
 
-This Mac runs Santa in Lockdown mode: any program compiled here is killed the moment it starts, and so is
-any downloaded program that is not on the allowlist. Hark therefore contains **no executable of its own**:
+Hark was written on a Mac with binary allowlisting (Santa in Lockdown mode): there, any program compiled on
+the machine is stopped the moment it starts, and so is any downloaded program that is not on the allowlist.
+Hark therefore contains **no executable of its own**, on every Mac:
 
-- `hark.py` and the other Python files are scripts run by python.org's Python, which is on the allowlist.
+- `hark.py` and the other Python files are scripts run by python.org's Python, which such allowlists
+  commonly include.
 - whisper.cpp is compiled into a *library* (`whisper/build/libhark-whisper.dylib`) that the script loads.
-  Santa checks programs when they start, not libraries, and the build script never runs anything it builds
-  (which is also why it does not use cmake).
+  Allowlisting of this kind checks programs when they start, not libraries, and the build script never runs
+  anything it builds (which is also why it does not use cmake).
 - The clean-up model runs through [MLX](https://github.com/ml-explore/mlx), installed as Python wheels;
   its GPU kernels are compiled by Metal at run time. Qwen 4 runs in [MTPLX](https://github.com/youssofal/mtplx)'s
   server, which is Python too; its native engine is built from source as an extension module that the same
   Python loads (`mtplx/build_engine.sh`: clang++ only, no cmake, no program built or run).
-- `hark` is a shell script; `whisper/build.sh` uses only Apple's own compiler and tools.
+- `hark` is a shell script; setup uses only Python, the shell, and Apple's own compiler, git and curl.
 
-Nothing here disables, bypasses or reconfigures Santa.
+Nothing here disables, bypasses or reconfigures Santa or any other security software. But code that is
+compiled locally and loaded into an allowed interpreter is exactly the kind of thing a company's policy may
+have a view on, whatever the tooling lets through. **If your Mac is managed, ask your IT whether running
+Hark this way is acceptable before you use it**, and show them this section.
 
 ## Permissions — read this once
 
@@ -141,8 +181,8 @@ keyboard, macOS hides keys from every app and Hark does nothing.
   - Not covered: a backup tool that copies `~/Library` copies these files too, and Delete does not reach
     copies that were made before. And a hands-free dictation that you finish while the cursor is in a
     password field is kept like any other (the hotkey itself does nothing there).
-- The only network access is during `hark setup`: Python wheels, the whisper.cpp source, and the model
-  files from huggingface.co. The models are loaded offline.
+- The only network access is during `hark setup`: Python wheels, the whisper.cpp source (and MTPLX's, for
+  Qwen 4) from github.com, and the model files from huggingface.co. The models are loaded offline.
 - Qwen 4's server listens on this Mac only (127.0.0.1, port 47631) and asks for a key that is kept in
   `~/Library/Application Support/Hark/qwen4/key`, readable only by you. A guard loaded into every Python
   process of its environment (`qwen4_guard.py`) refuses any connection or name lookup that is not local and
@@ -260,7 +300,12 @@ model; a path picks one, `""` turns the model off.
 - **Quality:** with the same prompt and guard as below, 76 of 87 held-out dictations came out fully correct and 86 of 87 without a harmful change (development set: 80 of 87, all 87 harmless); 29 of 30 held-out commands were carried out correctly, none harmfully.
 - **Limits:** dictations of more than about 400 words are left as the rules tidy them; nobody waits more
   than four seconds.
-- **Not done yet:** `hark setup` does not install it. Commands have no guard: in a check with ten
+- **Installed by** `./hark setup --full`: MTPLX's source at its pinned commit, unchanged; its own Python
+  environment (`mtplx/venv`); the engine module; the pack and its draft model, at pinned revisions, into
+  `models/qwen4-mtplx/pack`; and two lines in `mtplx/venv/lib/python3.*/site-packages/hark.pth` (the path of
+  `mtplx/src`, and `import hark_guard`) beside a copy of `qwen4_guard.py` named `hark_guard.py`. Four Python
+  files of the pack's repository are not fetched: nothing from a model repository is run.
+- **Not done yet:** Commands have no guard: in a check with ten
   selections that contained an instruction of their own Qwen 4 followed none, but nothing enforces that.
 - **Keep to one Hark:** the server keeps the evaluated prompt per job in a 3.4 GB store. Requests from
   other tools with other prompts or session names fill it, and every clean-up then takes about 0.35 s
@@ -325,11 +370,15 @@ team dictionaries, whispering mode, and the cloud models' quality on long or tan
 | A password field ignores fn | macOS hides keys from every app while a password field is focused; that is intended |
 | A name is always misspelled | `hark add NAME`, or map it under `[replacements]` |
 | The clean-up changed something it should not have | set `cleanup = "none"` (or pick None in the menu) and tell me which sentence |
-| Commands say the model is missing | `hark doctor`; `hark setup` installs it |
+| Commands say the model is missing | `./hark doctor` names the command: `./hark setup --light` or `--full` |
+| Setup stops | it says what to do in its last line; `./hark setup` again continues where it stopped |
 
 ## Files
 
     hark               launcher (zsh)
+    Start Hark.command double-click in Finder: starts Hark from Terminal and shows what is missing
+    install.py         what `hark setup` runs: the steps, the three sizes, downloads with checksums
+    AGENTS.md          the setup instructions for an AI coding agent (CLAUDE.md points to it)
     hark.py            the app: hotkey, recording, HUD, menu, rules, paste
     settings_web.py    the settings page's server: who may reach it, and the JSON it speaks with the page
     settings_data.py   what the settings page reads and writes: dictionary, config tables, history, corrections, kept recordings
@@ -339,15 +388,17 @@ team dictionaries, whispering mode, and the cloud models' quality on long or tan
     qwen4_server.py    starts MTPLX's server (local only, offline, nothing kept on disk)
     qwen4_guard.py     loaded into every Python of MTPLX's environment: no outside connections
     mtplx/             MTPLX's source, its Python environment and the engine build script
+    mtplx/sources.json the pins for Qwen 4: MTPLX's commit, and every model file's size and SHA-256
     cleanlm.py         the small model's engine (prompt cache, copy-ahead decoding, deadline)
     guard.py, guard2.py  the check between the model and the cursor
     nanbeige.py        the small model's definition for MLX
-    model_install.py   downloads, verifies and converts the clean-up model
+    model_install.py   downloads, verifies and converts the small clean-up model
     prompts/           the prompts for clean-up and commands
     whisper/shim.cpp   the C interface to whisper.cpp
-    whisper/build.sh   builds the library without cmake; downloads and verifies the speech models
+    whisper/build.sh   builds the library without cmake; holds the speech models' pins
     models/            the models (not in git)
     test_hark.py       the tests
+    test_install.py    the tests of setup's logic, on stand-in files (a few seconds, nothing downloaded)
     test_polish_skip.py   the tests of which sentences skip the clean-up model (about a second, no model)
     test_settings.py   the tests of the settings page; with --serve FOLDER, its server alone
     test_settings_data.py       … that it does not lose or damage the files it writes

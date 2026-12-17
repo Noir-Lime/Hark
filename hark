@@ -29,7 +29,7 @@ running_pid() {
 
 need_python() {
   [[ -x "$PYTHON" ]] && return 0
-  print -u2 "Hark is not set up yet. Run: hark setup"
+  print -u2 "Hark is not set up yet. Run: $HARK_HOME/hark setup"
   exit 1
 }
 
@@ -54,7 +54,8 @@ usage: hark <command>
   transcribe  transcribe an audio file:  hark transcribe recording.wav
   polish      try the clean-up step on text:  hark polish "um so I think, no wait, I know"
               or a command:  hark polish --command "make this formal" "hey can u send it"
-  setup       create the Python environment, build the speech library, download the models
+  setup       install everything; safe to run again.  --full | --light | --speech pick how much,
+              --dry-run lists every step and checks its source without changing anything
   log         follow the log
   run         run in the foreground (Ctrl-C to quit)
 EOF
@@ -155,31 +156,21 @@ case "$cmd" in
     ;;
 
   setup)
-    # Python 3.12+ from python.org (the build this Mac's software policy allows).
-    if [[ ! -x "$PYTHON" ]]; then
-      base="${HARK_PYTHON:-}"
-      if [[ -z "$base" ]]; then
-        for candidate in /Library/Frameworks/Python.framework/Versions/3.<->/bin/python3.<->(Nn); do
-          if "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2>/dev/null; then base="$candidate"; fi
-        done
-      fi
-      if [[ -z "$base" ]]; then
-        print -u2 "No Python 3.12+ found. Install one from https://www.python.org/downloads/macos/ and run 'hark setup' again."
-        exit 1
-      fi
-      print "Creating $HARK_HOME/.venv with $base"
-      "$base" -m venv --clear "$HARK_HOME/.venv"   # --clear also repairs one whose Python went away
+    # Everything is done by install.py, run by a Python 3.12 to 3.14: python.org's first (the build that
+    # Macs with a software allowlist usually permit), then whatever python3 is on the PATH.
+    base="${HARK_PYTHON:-}"
+    if [[ -z "$base" ]]; then
+      # newest python.org first; /usr/bin/python3 is left out (too old, and without the Command Line Tools it only opens a dialog)
+      for candidate in /Library/Frameworks/Python.framework/Versions/3.<->/bin/python3.<->(NnOn) ${^${(s.:.)PATH}}/python3{.14,.13,.12,}(N); do
+        [[ "$candidate" == /usr/bin/python3 ]] && continue
+        if "$candidate" -c 'import sys; sys.exit(not (3, 12) <= sys.version_info[:2] <= (3, 14))' 2>/dev/null; then base="$candidate"; break; fi
+      done
     fi
-    "$PYTHON" -m pip install --quiet --disable-pip-version-check --only-binary=:all: -r "$HARK_HOME/requirements.txt"
-    print "Python environment ready."
-    "$HARK_HOME/whisper/build.sh" "$@" || exit $?
-    # The clean-up model (Nanbeige4.3-3B, the authors' 4-bit weights). Hark works without it: dictations are
-    # then tidied by rule and voice commands are off. HARK_NO_CLEANUP=1 skips the download.
-    if [[ -z "${HARK_NO_CLEANUP:-}" && ! -d "$HARK_HOME/models/cleanup" ]]; then
-      print "Clean-up model: a 4.0 GB download (resumable), then a few seconds of converting."
-      "$PYTHON" "$HARK_HOME/model_install.py" "$HARK_HOME/models/cleanup" \
-        || print -u2 "The clean-up model was not installed; Hark works without it. 'hark setup' tries again."
+    if [[ -z "$base" ]]; then
+      print -u2 "No Python 3.12, 3.13 or 3.14 found. Install 3.14 from https://www.python.org/downloads/macos/ (a person has to do this: the installer asks for the Mac's password), then run ./hark setup again."
+      exit 1
     fi
+    exec "$base" "$HARK_HOME/install.py" "$@"
     ;;
 
   config)

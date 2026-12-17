@@ -1,0 +1,168 @@
+{
+ "mtplx": {
+  "repository": "https://github.com/youssofal/mtplx",
+  "tag": "v3.1.0",
+  "commit": "e7d32597646a98a00f74c04d64ec6c46961f068a",
+  "folders": [
+   "mtplx",
+   "native",
+   "native_extensions",
+   "vllm_metal"
+  ]
+ },
+ "pack": {
+  "repository": "Youssofal/Qwen4-35B-A3B-MTPLX-Bare-Speed",
+  "revision": "9d7fca1a8fedd188444026d8fd47408ec8743deb",
+  "not_fetched": [
+   "encoding_qwen4.py",
+   "processing_qwen4.py",
+   "qwen4_detector.py",
+   "tokenization_qwen4.py"
+  ],
+  "files": {
+   ".gitattributes": [
+    1587,
+    "a4463a7f460702601a0c34af565bcc7cb4087182a7c0b2f02d8c909592406c44"
+   ],
+   "LICENSE": [
+    11544,
+    "bbedc3fda3305820b977265f01b8619d87570a6739de3a5582c3464840f1e57a"
+   ],
+   "README-tokenizer.md": [
+    7431,
+    "2470b1f6cfb53ba6315270c97cf290e8cd5458a491cc5cd5a47c64709428df75"
+   ],
+   "README-upstream-qwen.md": [
+    16256,
+    "e26127a64e215d79d31f2f6db034e536f6758e127a7b96035a3ceef5290def93"
+   ],
+   "README.md": [
+    10642,
+    "c958bbcb2d0437774dd96a73a9d64ea9ae6b5efd1a12f70c76a9722f6c550446"
+   ],
+   "config.json": [
+    202135,
+    "c78218e151f5a33d9cc3a42671c5c2f8ed596541fc215b48ccfd3ad405d5417f"
+   ],
+   "configuration.json": [
+    29,
+    "8fa209ef18ac53dea0c47cf8d6f4e92c907565a4971bee413c1772e314a251fa"
+   ],
+   "generation_config.json": [
+    201,
+    "fd7aeda4b1c5c23c80381ab32a06bde66a1da9a0266a3ae75eff7395c83a09fc"
+   ],
+   "model-00001-of-00006.safetensors": [
+    4362131144,
+    "b0500657e62f0ddaedd0a5ee86b3a6a33cd4f182863da31023387019f203d4b0"
+   ],
+   "model-00002-of-00006.safetensors": [
+    4362131208,
+    "fb9c7d2cde042bf6c74c4b22e07a96b1e8abf177b3c299f9356ca8de61a87ea0"
+   ],
+   "model-00003-of-00006.safetensors": [
+    4227912504,
+    "c7fd7762c1c8d0e1a2090a4937c4442d4614550b71e55ecc10d681ca3355477c"
+   ],
+   "model-00004-of-00006.safetensors": [
+    4362131232,
+    "310ee3512a03f9c5f44ba46ef8d5f958a05ae95923edbaceb83d5278dd9eb261"
+   ],
+   "model-00005-of-00006.safetensors": [
+    3870653984,
+    "8144e750d09922690d74d0cbf179a74a95bed2349ad69be7b1eb9e4401dfcb11"
+   ],
+   "model-00006-of-00006.safetensors": [
+    233694416,
+    "01a525a49847d353de158b8f36fb5195d950cbab2b8ce2b3906eb12f22b6571c"
+   ],
+   "model-vision.safetensors": [
+    893179529,
+    "5bda3f06a6429f4f6126ef325d543b2317d6782181eebc6428b47c80322bd8c0"
+   ],
+   "model.safetensors.index.json": [
+    303058,
+    "33b23d037e22403d42fec6f2b61b9e2cd9c0623827ef399af7e7a2457c8b408e"
+   ],
+   "mtp.safetensors": [
+    579729704,
+    "8e48684b72d131439a58ab149ce88761dc601fbdb6ee9631f6f1f64351874a13"
+   ],
+   "mtplx_runtime.json": [
+    4138,
+    "c08d88379f25de9c8096da3657b89d5c1eb0183803995a8996e00c6bd5cc7f4a"
+   ],
+   "ngram-table.safetensors": [
+    12800287096,
+    "f00f534b39c198a4eeafae0845dd3b85b917ccd7fbde5b464d531fee59b197a0"
+   ],
+   "preprocessor_config.json": [
+    476,
+    "87f21cf5bc2c54d3932ae6f9c1a7a7bae4fa08f622a78b92242ff291f1aaad3b"
+   ],
+   "processor_config.json": [
+    132,
+    "7d9a7834fe6f1b1510142f99002d51cef1654761976925642f08997b4dc276af"
+   ],
+   "tiktoken.model": [
+    4827458,
+    "0962a705e31bbe4a227efd28017240ad97378a5aeb16ea0fa0b818048dda7315"
+   ],
+   "tokenizer-compat/chat_template.jinja": [
+    11897,
+    "33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0"
+   ],
+   "tokenizer-compat/merges.txt": [
+    3600846,
+    "c816d8f77053cf52c4e3f7eca130460b3f6cc72c1eac31bb0251db38a86a75dd"
+   ],
+   "tokenizer-compat/tokenizer.json": [
+    13305274,
+    "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e"
+   ],
+   "tokenizer-compat/tokenizer_config.json": [
+    8645,
+    "316eca8075beddb07a7b31357de252d0a208b9e550d44ec723459e46c8dafda9"
+   ],
+   "tokenizer-compat/vocab.json": [
+    6970804,
+    "af00aa80af1c7596b813f6f4123ffc70791aeafcf903f66dc5506cf8d93b7b42"
+   ],
+   "tokenizer_config.json": [
+    7334,
+    "905ca410d792e6ac350c8b3047f49ea51ab5e9a2e83f054226a68cf458112d15"
+   ],
+   "video_preprocessor_config.json": [
+    471,
+    "c84e9c5e79d3d05b7cdd19362a03d9b41cc1cc1af4c41b7ddabe399c1628a85a"
+   ]
+  }
+ },
+ "block_drafter": {
+  "repository": "RadixArk/Qwen4-35B-A3B-Dflash2",
+  "revision": "162f0a55c9d0649a91eaf7d4514df15f6c5c95c8",
+  "not_fetched": [],
+  "files": {
+   ".gitattributes": [
+    1519,
+    "11ad7efa24975ee4b0c3c3a38ed18737f0658a5f75a0a96787b576a78a023361"
+   ],
+   "LICENSE": [
+    11539,
+    "233865af62bb52d7674c43c1478f1744c9022aee9561085296fdfbc7d1b384ea"
+   ],
+   "README.md": [
+    3950,
+    "326c15966794cc99291f2d9236fdd29912b8cea5ef6c1b1098c8bac00447ce13"
+   ],
+   "config.json": [
+    2072,
+    "62812584d0cb5a1824a8141d7996cd546a97df952fe785a8e6e0c07e96a0801f"
+   ],
+   "model.safetensors": [
+    790326352,
+    "50dd263ecee4e8e8ec26c1a7c3d3b9630450305483c35cad2f4b60cb7ad3dc9d"
+   ]
+  }
+ }
+}
