@@ -836,6 +836,9 @@ h.note = None; h.refresh()
 tail, line = dictate((-20.0, 0.7), (-60.0, 0.5), hands_free=True)
 check("tail: hands-free ends with a tap, and keeps its tail however quiet it was",
       tail == h.TAIL and len(delivered) == 1 and re.search(r"; quiet 0\.[45]\d s before the end, tail kept$", line) is not None, f"tail {tail}; {line}")
+said.clear(); fake.tails.clear(); fn(True, hark.CONTROL); fake.loudness = -20.0; spin(0.7); fake.loudness = -60.0; spin(0.5); fn(False, hark.CONTROL); wait_idle(); fake.loudness = -30.0
+check("tail: a command keeps its tail however quiet it was (its ⌘C waits for the modifier to come up, and the tail is part of that time)",
+      fake.tails[-1:] == [h.TAIL] and any(line.startswith("command:") and line.endswith("tail kept") for line in said), f"tails {fake.tails}; {said}")
 # … and what the tail used to give time for is still waited for: the cursor's surroundings, the page's address
 ticks, sites, real_style = [], [], hark.style_for
 def slow_focus(where, wait=0.1):

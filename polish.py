@@ -68,14 +68,16 @@ SENTENCE = re.compile(rf"(?=[A-Z]){ONE}(?:,? {ONE})*[.?!]")
 # Words that may be work for the model, and so keep it: a hesitation or filler, a correction, punctuation or layout
 # that was spoken, items counted off, a shell command. ("like" and "at" are innocent most of the time; telling when
 # takes the model.)
-CUES = frozenset("""um umm uh uhh uhm er err erm hmm hm mm mhm ah eh huh like well basically literally
-    no nope wait sorry actually rather scratch instead oops correction meant
+CUES = frozenset("""um umm uh uhh uhm er err erm hmm hm mm mhm ah eh huh like well basically literally kinda sorta
+    no nope wait sorry actually rather scratch instead oops correction meant strike pardon rephrase delete erase undo nevermind
     comma period colon semicolon dash hyphen slash backslash underscore quote quotes unquote bracket brackets
-    parenthesis parentheses exclamation ellipsis asterisk backtick hashtag ampersand newline paragraph bullet at dot
+    parenthesis parentheses paren parens exclamation ellipsis asterisk backtick hash hashtag ampersand newline paragraph
+    bullet caps at dot
     first second third firstly secondly thirdly number
-    git npm npx pip sudo brew docker kubectl python bash zsh curl ssh grep cd ls mkdir chmod""".split())
-CUE_PHRASES = ("you know", "i mean", "sort of", "kind of", "my bad", "make that", "full stop", "question mark",
-               "new line", "next line", "line break")
+    git npm npx pnpm yarn bun deno node pip uv cargo sudo brew docker kubectl python bash zsh curl ssh grep cd ls mkdir chmod""".split())
+CUE_PHRASES = ("you know", "i mean", "sort of", "kind of", "my bad", "make that", "never mind", "hold on", "should say",
+               "start over", "full stop", "question mark", "new line", "next line", "line break")
+DRAWN = re.compile(r"u+[hm]+|h+m+|m{2,}|e+r+m+|a+h+|e+h+")       # a hesitation however long it was drawn out: "ummm", "hmmm"
 COUNTED = frozenset("one two three four five".split())             # one of them is a number; two may be a list being counted off
 MAIL = frozenset("hi hello hey dear regards sincerely cheers".split())   # in an e-mail the model sets a greeting on a line of its own
 ABBREVIATIONS = frozenset("etc inc ltd co jr sr vs st ave mr mrs ms dr prof".split())   # their full stop is theirs
@@ -89,17 +91,28 @@ def sound(word):
     return ("a" if word[:1] in tuple("aeiou") else "") + re.sub(r"(.)\1+", r"\1", re.sub("[^a-z]|[aeiouyhw]", "", word))
 
 
+def slip(one, other):
+    """Are these two words of four letters or more one letter apart: one changed, missing or added ("hawk", "Hark")?"""
+    if len(one) > len(other):
+        one, other = other, one
+    if len(one) < 4 or len(other) - len(one) > 1:
+        return False
+    at = next((index for index, (mine, theirs) in enumerate(zip(one, other)) if mine != theirs), len(one))
+    return one[at + (len(one) == len(other)):] == other[at + 1:]
+
+
 def resembles(dictionary, said):
-    """Could one of these words be a dictionary term, spelled right or misheard? By its letters, as in relevant(),
-    or by its sound, alone or run together with the next word ("post gress", "cube control"). Sounds of fewer
-    than three consonants say too little: such a term is found by its letters only."""
+    """Could one of these words be a dictionary term, spelled right or misheard? By its letters, as in relevant()
+    or one letter apart, or by its sound, alone or run together with the next word ("post gress", "cube control").
+    Sounds of fewer than three consonants say too little: such a term is found by its letters only."""
     heard = {sound(word) for word in [*said, *map("".join, zip(said, said[1:]))]}
     heard = {theirs for theirs in heard if len(theirs) > 2}
     def alike(mine):
         return len(mine) > 2 and any(mine == theirs or min(len(mine), len(theirs)) > 3 and (mine in theirs or theirs in mine)
                                      or mine[0] == theirs[0] and difflib.SequenceMatcher(None, mine, theirs).ratio() >= 0.8
                                      for theirs in heard)
-    return any(close(term, set(said)) or any(alike(sound(piece)) for piece in (*WORD.findall(term), "".join(WORD.findall(term))))
+    return any(close(term, set(said)) or any(slip(piece.lower(), word) for piece in WORD.findall(term) for word in said)
+               or any(alike(sound(piece)) for piece in (*WORD.findall(term), "".join(WORD.findall(term))))
                for term in dictionary if term and term.strip())
 
 
@@ -110,7 +123,8 @@ def plain(text, style="neutral", dictionary=(), most=8):
         return None                                     # not written like one plain sentence, or a long one
     said = [word.strip(",.?!").lower() for word in text.split()]
     spoken = " " + " ".join(said) + " "
-    if (CUES.intersection(said) or any(f" {phrase} " in spoken for phrase in CUE_PHRASES) or sum(word in COUNTED for word in said) > 1
+    if (CUES.intersection(said) or any(map(DRAWN.fullmatch, said)) or any(f" {phrase} " in spoken for phrase in CUE_PHRASES)
+            or sum(word in COUNTED for word in said) > 1
             or any(said[at:at + size] == said[at + size:at + 2 * size] for size in (1, 2, 3) for at in range(len(said) - 2 * size + 1))):
         return None                                     # a cue, or words said twice in a row
     if resembles(dictionary, said):
@@ -172,7 +186,11 @@ class Polisher:
         terms = relevant(dictionary, text)
         request = {"text": text, "style": style if style in ("casual", "formal", "code") else "neutral", "app": app,
                    "dictionary": ", ".join(terms)}
-        ready = plain(text, request["style"], dictionary, self.PLAIN)   # the whole dictionary: terms may be only a part of it
+        try:
+            ready = plain(text, request["style"], dictionary, self.PLAIN)   # the whole dictionary: terms may be only a part of it
+        except Exception as problem:                    # a slip in the rule costs its shortcut, not the model's work
+            ready = None
+            self.log(f"clean-up: could not tell whether this is a plain sentence ({problem}); the model is asked")
         if ready is not None and (ready == text or self.guard.check(text, ready, style=style, dictionary=terms, before=before)[0]):
             self.last["skipped"] = "plain"              # what the model would answer is known: nobody waits for it
             return ready

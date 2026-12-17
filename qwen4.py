@@ -35,6 +35,7 @@ PLACEHOLDER = re.compile(r"\{\{\s*(\w+)\s*\}\}")
 OPTIONAL = re.compile(r"\[\[(.*?)\]\]", re.DOTALL)
 FINAL = re.compile(r"""[.?!]["'\u201d\u2019)\]]*$""")     # the end of a sentence, with a closing quote or bracket after it or not
 HESITATION = frozenset("um umm uh uhh uhm erm hmm".split())    # sounds that clean-up always takes out
+SEVERAL = re.compile(r"(?:[.?!]{2}|\u2026)\W*$")           # a dictation that ends "...", "?!" or "…": so may its answer, mark by mark
 
 
 def is_pack(folder):
@@ -95,12 +96,13 @@ def complete(said, sofar):
       * it ends with . ? or ! (a closing quote or bracket may follow), and no quote or bracket in it is left open;
       * its last word is the last word that was said (letters and digits only, capitals aside);
       * it has at least as many words as were said, not counting what clean-up takes out anyway: um / uh sounds,
-        and a word said twice in a row.
+        and a word said twice in a row (but not the last word: see below).
 
     Strict on purpose: an answer that left out more than that, turned "four" into "4" at the end, or ends without
-    a mark is not recognised, and is then read to its end as before."""
+    a mark is not recognised, and is then read to its end as before; so is every answer to a dictation that itself
+    ends in more than one mark ("wait..."), whose first mark is not yet its end."""
     sofar = sofar.rstrip()
-    if not FINAL.search(sofar) or sofar.count('"') % 2:
+    if not FINAL.search(sofar) or sofar.count('"') % 2 or SEVERAL.search(said):
         return False
     if any(sofar.count(left) != sofar.count(right) for left, right in ("()", "[]", "\u201c\u201d")):
         return False
@@ -108,7 +110,10 @@ def complete(said, sofar):
     written = [word for word in map(plain, sofar.split()) if word]
     if not spoken or not written or written[-1] != spoken[-1]:
         return False
-    spare = sum(1 for index, word in enumerate(spoken) if word in HESITATION or (index and word == spoken[index - 1]))
+    end = len(spoken) - 1                                # the last word said twice may be meant, and written "No. No.": then
+    while end and spoken[end - 1] == spoken[end]:        # the answer has that word at the end of a sentence before its own
+        end -= 1                                         # end, so a repetition there is counted as words still to come
+    spare = sum(1 for index, word in enumerate(spoken[:end + 1]) if word in HESITATION or (index and word == spoken[index - 1]))
     return len(written) >= len(spoken) - spare
 
 

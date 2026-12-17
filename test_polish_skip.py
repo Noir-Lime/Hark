@@ -57,6 +57,7 @@ PAST = [
     ("Can you send me the slides before lunch?", "neutral", (), "Can you send me the slides before lunch?"),     # eight words
     ("Nothing else from my side.", "some other style", (), "Nothing else from my side."),             # an unknown style is neutral
     ("Tell Anna I am running late.", "neutral", NAMES, "Tell Anna I am running late."),               # a dictionary, but none of it is in here
+    ("The door is open now.", "neutral", ("Hark", "Bun"), "The door is open now."),                   # … nor one letter off (a three-letter name is too short to say)
     ("The meeting moved to Thursday.", "formal", (), "The meeting moved to Thursday."),
     ("The door was left open.", "formal", (), "The door was left open."),
     ("Please send it tonight.", "formal", NAMES, "Please send it tonight."),
@@ -99,6 +100,14 @@ MODEL = [
     ("Friday, I mean Saturday works.", "neutral", (), "I mean"),
     ("Use the red folder instead.", "neutral", (), "instead"),
     ("Oops, wrong channel.", "neutral", (), "oops"),
+    ("Meet me Tuesday, strike that, Wednesday.", "neutral", (), "strike that"),
+    ("Send it Monday, never mind, Tuesday.", "neutral", (), "never mind"),
+    ("Call Bob, hold on, call Alice.", "neutral", (), "hold on"),
+    ("It works, I should say worked.", "neutral", (), "I should say"),
+    ("Ummm, maybe next week.", "neutral", (), "a hesitation drawn out"),
+    ("It is kinda late now.", "neutral", (), "kinda"),
+    ("Add a note open paren draft close paren.", "neutral", (), "paren"),
+    ("Bun install works now.", "neutral", (), "a shell command"),
     ("Friday, my bad, Saturday works.", "neutral", (), "my bad"),
     ("Hello comma how are you?", "neutral", (), "comma"),
     ("That is the end period.", "neutral", (), "period"),
@@ -131,6 +140,7 @@ MODEL = [
     ("Open GitHub now.", "neutral", (), "a capital inside a word"),
     ("Tell Siobhan I am late.", "neutral", NAMES, "a name from the dictionary"),
     ("Tell Shivon I am late.", "neutral", NAMES, "a name from the dictionary, misheard"),
+    ("The hawk settings are fine.", "neutral", ("Hark",), "a short name from the dictionary, one letter off"),
     ("The post gress upgrade is done.", "neutral", NAMES, "a term from the dictionary, heard as two words"),
     ("Run cube control again.", "neutral", ("kubectl",), "a term from the dictionary that only sounds like what was heard"),
     ("List the files here.", "code", (), "a code editor: a sentence may be a command"),
@@ -180,6 +190,12 @@ calls, model.answer = len(model.calls), {"output": "Sounds good", "finish": "sto
 check("a casual sentence that the guard would not let lose its full stop goes to the model, as before",
       polisher.clean("Sounds good.", style="casual") == "Sounds good." and len(model.calls) == calls + 1 and "set_aside" in polisher.last, repr(polisher.last))
 polisher.guard = guard
+
+real_plain, polish.plain = polish.plain, lambda *a, **k: 1 / 0
+calls, model.answer = len(model.calls), {"output": "See you tomorrow.", "finish": "stop"}
+check("a slip in the rule itself sends the sentence to the model, as before, and says so in the log",
+      polisher.clean("See you tomorrow.") == "See you tomorrow." and len(model.calls) == calls + 1 and polisher.last["used"] and "plain sentence" in notes[-1], repr((polisher.last, notes[-1:])))
+polish.plain = real_plain
 
 # What Hark does with the text afterwards: the same both ways, whatever stands before the cursor.
 config = SimpleNamespace(cleanup="light", language="en", vocabulary="", replacements={"great news": "Great News"}, snippets={})

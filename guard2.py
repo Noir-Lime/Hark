@@ -108,7 +108,28 @@ def _plain_words(atoms, negated_context):
     return plain
 
 
+# "Start over": everything said before it is taken back, however much that was.
+RESTART = re.compile(r"\b(?:let me |let's |i'll |i will )?(?:start(?:ing)? (?:over|again)|try (?:that |this )?again|scratch (?:all )?that|strike that|"
+                     r"forget (?:all )?that|never ?mind|redo that|let me rephrase|my bad)\b[\s.,!?:;-]*", re.I)
+
+
 def check(text, output, *, style="neutral", dictionary=(), before=""):
+    """The whole dictation against the output; and when that fails and the speaker started over
+    ("... my bad. Start over. ..."), what was said after the last such cue against the output:
+    an answer that holds exactly the new start is right, although most of the words are gone."""
+    verdict = _check(text, output, style=style, dictionary=dictionary, before=before)
+    if verdict[0]:
+        return verdict
+    cues = list(RESTART.finditer(text or ""))
+    rest = (text or "")[cues[-1].end():].strip() if cues else ""
+    words = [word for word in re.findall(r"[^\W_]+", rest.lower()) if word not in _base.FUNCTION and word not in _base.FILLERS]
+    opens = bool(words) and re.search(r"\b" + re.escape(words[0]) + r"\b", (output or "").lower())   # the new start is there from its first word on
+    if len(rest.split()) >= 2 and opens and _check(rest, output, style=style, dictionary=dictionary, before=before)[0]:
+        return True, ""
+    return verdict
+
+
+def _check(text, output, *, style="neutral", dictionary=(), before=""):
     ok, reason = _base.check(text, output, style=style, dictionary=dictionary, before=before)
     if not ok:
         return ok, reason

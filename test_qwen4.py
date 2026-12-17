@@ -347,6 +347,13 @@ RULE = [                                                # said, the answer as fa
     ("let's meet at 3 no at 4", "Let's meet at 4.", False),                 # a correction carried out: too few words
     ("um I think we should wait", "I think we should wait.", True),         # a sound taken out
     ("I think the the best one is here", "I think the best one is here.", True),    # a word said twice
+    ("it was fine fine", "It was fine.", False),                            # … but the last word said twice may be meant:
+    ("it was fine fine", "It was fine. Fine.", True),                       #   its first time is not taken for the end
+    ("go go go", "Go! Go!", False),
+    ("I don't know...", "I don't know.", False),                            # what was said ends in several marks: so may the answer
+    ("I don't know...", "I don't know...", False),
+    ("wait, what?!", "Wait, what?", False),
+    ("the the plan is fine fine", "The plan is fine.", False),
     ("so I think we should wait", "I think we should wait.", False),        # "so" is a word, not a sound
     ("see you tomorrow um", "See you tomorrow.", False),                    # what was said ends on a sound
     ("he said see you tomorrow", 'He said, "See you tomorrow.', False),     # a quote still open
@@ -523,9 +530,9 @@ known(f"guard2 by itself does not notice a missing last word ({len(unseen)} of {
 said, answer = "is paris the capital of france", "Yes, Paris is the capital of France."
 check("an answer to the dictation instead of its clean-up may be taken early, and guard2 sets it aside as before",
       qwen4.complete(said, answer) and not guard2.check(said, answer)[0])
-known('"it was fine fine": "It was fine." is taken as the whole answer; had the model been about to write "It was fine. Fine.", '
-      "the repeated last word is lost (guard2 lets that pass)",
-      not (qwen4.complete("it was fine fine", "It was fine.") and guard2.check("it was fine fine", "It was fine.")[0]))
+check('a last word said twice: "It was fine." is not taken for the whole of "It was fine. Fine." (guard2 would let the loss pass)',
+      not qwen4.complete("it was fine fine", "It was fine.") and qwen4.complete("it was fine fine", "It was fine. Fine.")
+      and guard2.check("it was fine fine", "It was fine.")[0])
 
 engine.close()
 fake.shutdown()

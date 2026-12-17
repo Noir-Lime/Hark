@@ -2170,18 +2170,19 @@ class Hark:
         timer(self.PATIENCE + 0.1, self.tap_esc)              # past that the tap is switched off, not left on until the next Esc
         return SimpleNamespace(command=command, insert=insert, instruction=instruction, heard="", enter=False, made=time.monotonic(),
                                where=None, selection="", looked=threading.Event(), pressed=0.0, lag=0.0, opened=0.0, gap=0.0, idle=0.0, engine="",
-                               samples=None, quiet=None, early=False, sited=threading.Event())
+                               samples=None, quiet=None, early=False, sited=threading.Event(), given=0.0)
 
     def finish(self, insert=True, released=False):
         """`released`: the held key came up. Only that ending may do without the tail, and only when
-        the level readings say clearly that the speaker had been quiet for a while by then."""
+        the level readings say clearly that the speaker had been quiet for a while by then. A command
+        keeps its tail: its ⌘C waits for the command modifier to come up, and the tail is part of that time."""
         if self.state == "idle":
             return
         take = self.take(self.command, insert)
         take.pressed, take.lag, take.opened, take.idle = self.started, self.lag, self.opened, self.idle
         try:  # (a slip in this reckoning must not leave the microphone open: then the tail, as ever)
             take.quiet = hushed(self.levels, self.loud, time.monotonic())
-            take.early = released and take.quiet is not None and take.quiet >= self.HUSH
+            take.early = released and not take.command and take.quiet is not None and take.quiet >= self.HUSH
         except Exception as problem:
             log(f"could not tell how quiet the recording was at its end: {problem}")
         self.end_recording_state(unmute=False)  # the microphone stays open for the tail
@@ -2240,6 +2241,7 @@ class Hark:
             # No tail went by while the cursor's surroundings were read. The read keeps the time the tail
             # gave it, with the main thread free as it was then; after that, the wait below, as ever.
             return timer(0.005, lambda: self.placed(samples, take))
+        take.given = time.monotonic() - take.made  # how much of the tail's time has gone by here (shape() gives the page's address the rest)
         take.looked.wait(0.5)
         where = take.where
         take.selection = where.selection if where else ""
@@ -2285,8 +2287,8 @@ class Hark:
             if self.polisher is None:
                 raise RuntimeError("commands need the clean-up model, which is not installed")
             return self.polisher.command(heard, take.selection, app=app).strip()
-        if take.early:  # no tail went by while the page's address was read (it picks the style): it keeps the time the tail gave it
-            take.sited.wait(max(0.0, take.made + self.TAIL - time.monotonic()))
+        if take.early:  # no tail went by while the page's address was read (it picks the style): it gets what is left of that time, if it still needs it
+            take.sited.wait(max(0.0, self.TAIL - take.given))
         replaced = False
         if self.config.press_enter:
             rest, take.enter = without_enter(heard)
