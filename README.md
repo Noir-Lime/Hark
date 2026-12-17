@@ -41,16 +41,32 @@ level, the style, recent transcripts and the transforms.
    punctuation, and formats spoken lists. A guard then compares the result with what you said: a reply, a remark, markup you did not
    dictate, words you never said, a number or a "not" that changed are thrown away and the rule-tidied
    text is used instead, so the model can improve a dictation but not replace it. A single word skips
-   the model, and so does a short plain sentence (below).
+   the model, and so does a short plain sentence (below). With Qwen 4 the model also sees the text
+   around the cursor (below), as reference for spelling.
 4. **Style** — capitals, the final full stop and spacing are fitted to the app in front (chat apps casual,
    mail formal, terminals and editors literal) and to the text around the cursor.
 
 Clean-up levels (menu, or `cleanup` in the config): **None** (as heard), **Light** (the above),
 **Medium** (also reworded for clarity and conciseness).
 
+**The text around the cursor** (`context = true`, the default; Qwen 4, Light clean-up). As the key goes down
+Hark reads what the app in front says about its text field: up to 6,000 characters before the cursor, 1,000
+after it, and the selection. The clean-up model gets it as reference: a name or a term that is written there
+is spelled that way in what you dictate ("kovalchick" becomes the "Kowalczyk" two lines up), and words that
+sound alike are told apart by it. That is all it is for. The model is told that it is data, and the guard
+holds it to that: from the context an answer may take the spelling of a single word that sounds like one you
+said, never a word you did not say, a phrase, an answer or a continuation. The model's server reads the text
+while you are still speaking, so the dictation does not wait for it; a dictation that ends before it has been
+read goes without. In a terminal, where nobody can say where the cursor is, only the end of what the window
+shows is used. Password fields are never read. The text stays in memory, on this Mac, for that one dictation:
+it is not written to the log (which records its size), the history, the corrections or the kept recordings.
+`./hark context` waits three seconds and then says, in numbers only, how much the field with the cursor hands
+over and how long that took; `context = false` switches all of it off, including the spacing and capitals.
+
 ## Commands
 
     hark start       start in the background        hark doctor      what is missing, if anything
+    hark context     how much text an app hands over for the clean-up to look at (numbers only)
     hark stop        stop                           hark selftest    transcribe a spoken test sentence
     hark restart     after editing the config       hark config      edit the settings
     hark status      running? + recent log          hark log         follow the log

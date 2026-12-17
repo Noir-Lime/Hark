@@ -17,6 +17,7 @@ import math
 import os
 import re
 import signal
+import socket
 import subprocess
 import threading
 import time
@@ -33,6 +34,9 @@ CREDIT = "Powered by MTPLX, https://github.com/youssofal/mtplx"
 SESSION = os.environ.get("HARK_QWEN4_SESSION") or "hark"    # the server keeps one evaluated prompt per (session, job)
 PLACEHOLDER = re.compile(r"\{\{\s*(\w+)\s*\}\}")
 OPTIONAL = re.compile(r"\[\[(.*?)\]\]", re.DOTALL)
+PIECE = re.compile(r"\[\[(.*?)\]\]|\{\{\s*(\w+)\s*\}\}", re.DOTALL)
+BLOCK = 256                                              # tokens: the server restores an evaluated prompt at multiples of this only
+CONTROL = re.compile(r"<\|")                             # how the model's own control marks begin (<|im_end|>): never taken from a document
 FINAL = re.compile(r"""[.?!]["'\u201d\u2019)\]]*$""")     # the end of a sentence, with a closing quote or bracket after it or not
 HESITATION = frozenset("um umm uh uhh uhm erm hmm".split())    # sounds that clean-up always takes out
 SEVERAL = re.compile(r"(?:[.?!]{2}|\u2026)\W*$")           # a dictation that ends "...", "?!" or "…": so may its answer, mark by mark
@@ -71,11 +75,13 @@ def render(template, fields):
         found = fields.get(name)
         return "" if found is None else str(found)
 
-    def block(match):
+    def piece(match):                                    # in one pass: a field's own text is never read as a template
+        if match.group(2):
+            return value(match.group(2))
         names = PLACEHOLDER.findall(match.group(1))
         return "" if any(not value(name) for name in names) else PLACEHOLDER.sub(lambda m: value(m.group(1)), match.group(1))
 
-    return PLACEHOLDER.sub(lambda m: value(m.group(1)), OPTIONAL.sub(block, template))
+    return PIECE.sub(piece, template)
 
 
 def tokens(text):
@@ -121,6 +127,51 @@ class Busy(ConnectionError):
     """The server is still answering an earlier request of the same session; a moment later it will take this one."""
 
 
+class Dropped(ConnectionError):
+    """A context that was being read ahead is not wanted any more (Engine.cancel)."""
+
+
+class Counter:
+    """Counts tokens as the server does, with the tokenizer file of the model pack. That takes the `tokenizers`
+    library, which Hark's Python has for its small model; without it (or the file) nothing is counted, and a
+    context is then sized by estimate and not padded to a block edge: slower by some 0.1 s, otherwise the same."""
+
+    def __init__(self, pack):
+        self.tokenizer = None
+        try:
+            import tokenizers
+            self.tokenizer = tokenizers.Tokenizer.from_file(str(Path(pack) / "tokenizer-compat/tokenizer.json"))
+        except Exception:                                # not installed, no such file, a format it does not read
+            pass
+
+    def __call__(self, text):
+        return len(self.tokenizer.encode(text, add_special_tokens=False).ids) if self.tokenizer is not None else None
+
+
+class Ahead:
+    """A context on its way to the server ahead of its dictation (Engine.prepare): the block of text that will
+    open the request, and how far the server is with reading it."""
+
+    def __init__(self):
+        self.block = ""                                  # the context as the request will carry it; "" when there is none to send
+        self.tokens = 0                                  # its size, as the server counts (by estimate without a Counter)
+        self.edge = None                                 # how many tokens of the request the server should then have at hand
+        self.ok = False                                  # the server has read it
+        self.cancelled = False
+        self.ms = None                                   # how long the server took
+        self.link = None                                 # the connection it is being sent through, while it is
+        self.cached = None                               # how much of the request the server had at hand before it read this
+        self.started = None                              # when it was sent off, and about how many seconds the server
+        self.expect = 0.0                                # then needs (measured: 0.4 s for 500 tokens, 0.9 s for 2,000)
+        self.done = threading.Event()                    # set when the reading has ended, well or not
+
+    def left(self):
+        """About how many seconds until the server has read it (0 when it has, or when it was never sent)."""
+        if self.done.is_set() or self.started is None:
+            return 0.0
+        return max(0.0, self.started + self.expect - time.monotonic())
+
+
 def alive(pid):
     try:
         os.kill(pid, 0)
@@ -161,6 +212,9 @@ class Prompt:
         self.head = [{"role": "system", "content": system}] if system else []
         for user, reply in shots:
             self.head += [{"role": "user", "content": user}, {"role": "assistant", "content": reply}]
+        self.reference = dict(spec.get("context") or {})  # how the text around the cursor is shown; {}: this prompt takes none
+        marks = "|".join(sorted(set(re.findall(r"</(\w+)>", self.reference.get("template", "")))))
+        self.marks = re.compile(rf"</?(?:{marks})>") if marks else None
 
     def fields(self, request):
         merged = {**self.static, **self.defaults}
@@ -169,6 +223,67 @@ class Prompt:
 
     def messages(self, request):
         return self.head + [{"role": "user", "content": render(self.template, self.fields(request))}]
+
+    def context(self, parts, count=None, base=None, margin=16):
+        """(block, tokens): the text around the cursor as the request shows it to the model, in front of
+        everything else of the request, so that the server can read it before the dictation exists. `parts` are
+        the texts by the names the template uses (before, selected, after, screen); ("", 0) when all are empty.
+
+        A document can hold anything. What could be taken for the end of the block or for one of the model's own
+        control marks is taken out of it; that it is data and never a request is said in the template.
+
+        The block is kept within the template's token limit (the far end of each part goes first: the oldest
+        text before the cursor, then the latest after it, then the middle of the selection). With `count`
+        (a Counter) and `base` (the tokens of a request beyond its user message) it is then padded with the
+        template's filler so that it ends `margin` tokens past a multiple of BLOCK: the server restores an
+        evaluated prompt at those multiples only, and without the padding the request reads again whatever
+        stands between the last one and the dictation, a millisecond a token."""
+        template = self.reference.get("template")
+        if not template:
+            return "", 0
+
+        def tidy(value):
+            value = CONTROL.sub("< |", str(value or "").replace("\r\n", "\n").replace("\r", "\n").replace("\x00", ""))
+            return (self.marks.sub("", value) if self.marks else value).strip("\n")
+        parts = {name: tidy(value) for name, value in parts.items()}
+        if not any(value.strip() for value in parts.values()):
+            return "", 0
+        exact = count is not None and count("a") is not None
+        size = count if exact else tokens
+        limit = int(self.reference.get("tokens") or 2304)
+        made = render(template, parts)
+        for _ in range(8):
+            over = size(made) - limit
+            if over <= 0:
+                break
+            name = next((name for name in ("before", "screen", "after", "selected") if len(parts.get(name) or "") > 40), None)
+            if name is None:
+                return "", 0
+            value = parts[name]
+            cut = min(len(value) - 20, int(over * len(value) / max(1, size(value)) * 1.03) + 8)
+            if name in ("before", "screen"):             # the oldest goes; then on to the next word
+                value = value[cut:]
+                value = value[value.find(" ") + 1:] if 0 <= value.find(" ") < 30 else value
+            elif name == "after":
+                value = value[:len(value) - cut]
+                value = value[:value.rfind(" ")] if len(value) - value.rfind(" ") < 30 and " " in value else value
+            else:
+                keep = len(value) - cut - 5
+                value = value[:keep * 3 // 5].rstrip() + " [...] " + value[len(value) - keep * 2 // 5:].lstrip()
+            parts[name] = value
+            made = render(template, parts)
+        else:
+            return "", 0
+        filler = self.reference.get("filler")
+        if exact and base is not None and filler:
+            units = 0
+            for _ in range(4):                           # the filler counts one token a piece or near it: this settles at once
+                short = (margin - base - size(made)) % BLOCK
+                if not short:
+                    break
+                units = (units + short) % BLOCK
+                made = render(template, {**parts, "filler": filler * units})
+        return made, size(made)
 
     def cap(self, request):
         return min(self.limit["limit"], int(self.limit["factor"] * tokens(str(request.get("text") or ""))) + self.limit["extra"])
@@ -285,7 +400,10 @@ class Server:
 class Engine:
     PATIENCE = 300.0        # seconds a start may take before it counts as failed (a first start takes about 90)
     TRIES = 3               # starts in a row that may fail before the engine gives up until asked again
+    Ahead = Ahead
     EARLY = ("clean",)      # jobs whose answer is the request's text again, tidied: its end can be recognised (complete)
+    MARGIN = 16             # tokens past a block edge at which a context ends: more than what the chat format puts after a user
+                            # message (the count that is known includes those), so that the edge lies inside the context
 
     def __init__(self, pack, *, log=None):
         self.log = log or (lambda message: None)
@@ -294,6 +412,11 @@ class Engine:
         self.fresh = set()                               # prompts the server has not evaluated yet
         self.link = None
         self.turn = threading.Lock()                     # one request at a time from this process
+        self.count = None                                # counts tokens as the server does (Counter), once there is time to load it
+        self.base = {}                                   # per prompt: the tokens of a request beyond its user message, as the server counted
+        self.margin = self.MARGIN
+        self.reading = None                              # the context being read ahead right now (Ahead)
+        self.read = 0.0                                  # when a context was last sent ahead
         self.up = False
         self.why = "starting"
         self.closed = False
@@ -352,9 +475,13 @@ class Engine:
 
     def prime(self):
         """Has the server evaluate each prompt's fixed part once, so that no dictation waits for it."""
+        if self.count is None:
+            self.count = Counter(self.server.pack)
         for name in sorted(self.fresh):
             try:
-                self.chat(self.prompts[name].messages({"text": "ok"}), 1, 60.0, session=f"{SESSION}-{name}")
+                messages = self.prompts[name].messages({"text": "ok"})
+                usage = self.chat(messages, 1, 60.0, session=f"{SESSION}-{name}")[2]
+                self.measure(name, messages[-1]["content"], usage)
                 self.fresh.discard(name)
             except (OSError, ValueError, http.client.HTTPException):
                 return
@@ -366,28 +493,82 @@ class Engine:
         self.fresh.add(name)
         self.wake.set()
 
-    def chat(self, messages, cap, deadline, session="hark", said=None):
+    def measure(self, name, content, usage):
+        """Learns from a request's token count what a request of this prompt has beyond its user message."""
+        total, own = (usage or {}).get("prompt_tokens"), self.count(content) if self.count is not None else None
+        if isinstance(total, int) and own is not None:
+            self.base[name] = total - own
+
+    def prepare(self, name, parts, deadline=3.0, ahead=None):
+        """Has the server read the text around the cursor now, while the dictation is still being spoken: a
+        request that ends where the context ends, for one token. The dictation's own request, which begins with
+        the same block (run, with this Ahead), then finds it evaluated and pays for the dictation only.
+        Returns the Ahead, filled in; its `ok` says whether the server has the block at hand."""
+        ahead = ahead or Ahead()
+        prompt = self.prompts.get(name)
+        try:
+            if not self.up or prompt is None or ahead.cancelled:
+                return ahead
+            ahead.block, ahead.tokens = prompt.context(parts, self.count, self.base.get(name), self.margin)
+            if not ahead.block:
+                return ahead
+            if self.count is not None and name in self.base and self.count(ahead.block) is not None:
+                ahead.edge = self.base[name] + ahead.tokens - self.margin
+            start = time.monotonic()
+            self.reading, self.read = ahead, start
+            ahead.started, ahead.expect = start, 0.3 + 0.0003 * ahead.tokens
+            try:
+                usage = self.chat(prompt.head + [{"role": "user", "content": ahead.block}], 1, deadline,
+                                  session=f"{SESSION}-{name}", ahead=ahead)[2]
+                ahead.ok = not ahead.cancelled and isinstance(usage.get("prompt_tokens"), int)
+                ahead.cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
+                if ahead.ok:
+                    self.measure(name, ahead.block, usage)
+            except (OSError, ValueError, http.client.HTTPException):
+                pass                                     # too slow, dropped, or the server is gone: the dictation goes without
+            ahead.ms = round((time.monotonic() - start) * 1000)
+            return ahead
+        finally:
+            if self.reading is ahead:
+                self.reading = None
+            ahead.done.set()
+
+    def cancel(self, ahead):
+        """Stops a context that is still being read ahead: its connection is shut, which wakes the thread that
+        waits on it and makes the server drop the request. The Ahead then never becomes `ok`."""
+        ahead.cancelled = True
+        sock = getattr(getattr(ahead, "link", None), "sock", None)
+        if sock is not None and not ahead.done.is_set():
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def chat(self, messages, cap, deadline, session="hark", said=None, ahead=None):
         """One request, streamed. Returns (text, finish reason, usage). Raises TimeoutError past the deadline:
         the connection is closed then, which makes the server drop the request. `session` names the job to the
         server: requests of one session share what the server keeps evaluated of their common prompt, and the
         server takes one request of a session at a time, so a request that finds it busy (this process's own
         warm-up, a second Hark process, or the end of an answer that was accepted early) waits its turn.
-        `said` is the dictation, when the answer is its clean-up: see request."""
+        `said` is the dictation, when the answer is its clean-up: see request. `ahead` marks a context read
+        ahead of its dictation (prepare), which gives way as soon as it is cancelled."""
         end = time.monotonic() + deadline
         if not self.turn.acquire(timeout=max(0.0, deadline)):
             raise TimeoutError("deadline")
         try:
             while True:
+                if ahead is not None and ahead.cancelled:
+                    raise Dropped("cancelled")
                 try:
-                    return self.request(messages, cap, max(0.05, end - time.monotonic()), session, said)
+                    return self.request(messages, cap, max(0.05, end - time.monotonic()), session, said, ahead)
                 except Busy:
-                    if time.monotonic() + 0.05 >= end:
+                    if time.monotonic() + 0.02 >= end:
                         raise TimeoutError("deadline") from None
-                    time.sleep(0.05)
+                    time.sleep(0.02)
         finally:
             self.turn.release()
 
-    def request(self, messages, cap, deadline, session, said=None):
+    def request(self, messages, cap, deadline, session, said=None, ahead=None):
         """Each request has a connection of its own: the server closes one that sat unused for five seconds, and a
         request sent down such a connection is lost (the next dictation after any pause was, before this).
 
@@ -403,6 +584,11 @@ class Engine:
         link = http.client.HTTPConnection("127.0.0.1", self.server.port, timeout=max(0.05, min(deadline, 5.0)))
         self.link = link                                 # close() ends a request in flight through this
         try:
+            if ahead is not None:
+                link.connect()
+                ahead.link = link                        # cancel() ends this request through it
+                if ahead.cancelled:
+                    raise Dropped("cancelled")
             link.request("POST", "/v1/chat/completions", body=body, headers=headers)
             link.sock.settimeout(max(0.05, end - time.monotonic()))
             answer = link.getresponse()
@@ -445,14 +631,19 @@ class Engine:
                         break
         finally:
             self.link = None
+            if ahead is not None:
+                ahead.link = None
             link.close()                                 # also what makes the server drop a request that ran out of time,
                                                          # or one whose answer was whole before the server said so
         return "".join(pieces), finish, {**usage, "first_ms": round((first - end + deadline) * 1000) if first else None}
 
-    def run(self, name, request, *, deadline=None, max_tokens=None, **unused):
+    def run(self, name, request, *, deadline=None, max_tokens=None, ahead=None, **unused):
         """{"output", "finish", ...}: finish is "stop" for a complete answer, "length" when the limit cut it,
-        "deadline" when it took too long, "loading" while the model is not up, "error" otherwise."""
+        "deadline" when it took too long, "loading" while the model is not up, "error" otherwise. With `ahead`
+        (a context that prepare() had the server read) the request begins with that context's block."""
         prompt = self.prompts[name]
+        block = ahead.block if ahead is not None and ahead.ok else ""
+        request = {**request, "context": block}
         if not self.up:
             self.wake.set()
             return {"output": "", "finish": "loading", "why": self.why}
@@ -462,14 +653,23 @@ class Engine:
             text, finish, usage = self.chat(prompt.messages(request), max_tokens or prompt.cap(request), deadline or 60.0,
                                             session=f"{SESSION}-{name}", said=said)
         except TimeoutError:
+            if block:
+                self.fresh.add(name)                     # (see below: after a context the fixed part is evaluated again)
+                self.wake.set()
             return {"output": "", "finish": "deadline", "ms": round((time.monotonic() - start) * 1000)}
         except (OSError, ValueError, http.client.HTTPException) as trouble:
             self.wake.set()                              # the keeper finds out what happened to the server
             return {"output": "", "finish": "error", "why": str(trouble), "ms": round((time.monotonic() - start) * 1000)}
         cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
-        if cached is not None and (usage.get("prompt_tokens") or 0) - cached > 600:
+        if block and cached is not None and ahead.edge is not None and ahead.edge % BLOCK == 0 and cached == ahead.edge - BLOCK:
+            self.margin = min(self.margin + 16, 96)      # the edge lay just past the context's end: the chat format puts more
+                                                         # after a user message than MARGIN allows for
+        if block or cached is not None and (usage.get("prompt_tokens") or 0) - cached > 600:
             self.fresh.add(name)                         # the server had let go of this prompt (it does when memory is
-            self.wake.set()                              # short): have it evaluated again, for the next request
+            self.wake.set()                              # short): have it evaluated again, for the next request. And it
+                                                         # lets go of it after every request with a context: the few restore
+                                                         # points it keeps then all lie in that context (measured: the next
+                                                         # request without one read all 1,850 tokens again, 0.5 s more)
         return {"output": text.strip(), "finish": finish if finish in ("stop", "length") else finish or "error",
                 "ms": round((time.monotonic() - start) * 1000), "gen_tokens": usage.get("completion_tokens"),
                 "prompt_tokens": usage.get("prompt_tokens"),
@@ -477,6 +677,8 @@ class Engine:
 
     def warm(self):
         """After a pause: one token's worth of work, so that the GPU has the model at hand again."""
+        if self.reading is not None or time.monotonic() - self.read < 5.0:
+            return                                       # a context is being read ahead, or just was: the model is at hand
         if self.up and "clean" in self.prompts:
             try:
                 self.chat(self.prompts["clean"].messages({"text": "ok"}), 1, 5.0, session=f"{SESSION}-clean")

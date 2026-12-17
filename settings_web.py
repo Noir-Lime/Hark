@@ -77,7 +77,8 @@ SWITCHES = {                                          # on or off: key → (titl
     "press_enter": ("Press enter", "End a dictation with the words “press enter” and Return is pressed after the text."),
     "mute_while_recording": ("Mute sound while recording", "Music or a call is not transcribed."),
     "sounds": ("Sounds", "A soft click when recording starts and when the text lands."),
-    "context": ("Look at the text around the cursor", "Spacing, capitals and names fit what is already there."),
+    "context": ("Look at the text around the cursor", "Spacing, capitals and names fit what is already there, and the clean-up spells "
+                                                      "names the way they are written there. Nothing of that text leaves this Mac or is kept."),
     "trailing_space": ("End with a space", "Where the cursor's surroundings are unknown, each dictation ends with a space."),
     "restore_clipboard": ("Put the clipboard back", "The text goes in through the clipboard; afterwards, what was on it before is there again."),
     "history": ("Keep history", "What you dictate is kept in a file only you can read, and shown on this page."),

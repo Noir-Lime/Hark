@@ -132,7 +132,7 @@ DEFAULTS = {
     "cleanup": "light",             # none (as heard) | light (fillers, corrections, grammar, lists) | medium (also reworded)
     "cleanup_model": "auto",        # folder holding that model; auto = Qwen 4 if installed, else the small one; "" = never load it
     "style": "auto",                # auto (by app) | neutral | casual | formal | code
-    "context": True,                # look at the text around the cursor for spacing, casing and names
+    "context": True,                # look at the text around the cursor: for spacing, casing and names, and as reference for the clean-up
     "restore_clipboard": True,      # put your previous clipboard back after pasting
     "trailing_space": True,         # where the cursor's surroundings are unknown, end with a space
     "hands_free": True,             # double-tap the hotkey to record without holding
@@ -191,6 +191,15 @@ APP_STYLES = {
 # Terminals expose their whole screen as "the text field"; what precedes the cursor there is not prose.
 TERMINALS = ("com.googlecode.iterm2", "com.apple.Terminal", "com.mitchellh.ghostty", "dev.warp.Warp-Stable",
              "net.kovidgoyal.kitty", "com.github.wez.wezterm", "org.alacritty")
+# What is read of the text around the cursor as the key goes down, for the clean-up model to look names and terms
+# up in (characters). Together some 9,000 characters, which is about the 2,300 tokens that the model's server reads
+# in 0.9 s (measured: 0.4 s for 500 tokens, 0.55 s for 1,000, 0.8 s for 1,500), that is, while a dictation of
+# ordinary length is still being spoken; the prompt (prompts/qwen4_clean.json, "tokens") holds it to that.
+CONTEXT_BEFORE = 6000    # before the cursor
+CONTEXT_AFTER = 1000     # after it
+CONTEXT_SELECTED = 2000  # of the selection; of a longer one, its beginning and its end
+CONTEXT_SCREEN = 3000    # in a terminal: the end of what the window shows (see read_focus)
+CONTEXT_TIME = 0.4       # seconds the reading may take in all; an app that is slower is read as far as it got
 # In a browser the page decides the tone, not the browser: its host name (or a domain above it) → style.
 BROWSERS = ("com.apple.Safari", "com.google.Chrome", "company.thebrowser.Browser", "company.thebrowser.dia", "com.brave.Browser",
             "com.microsoft.edgemac", "org.mozilla.firefox", "com.operasoftware.Opera", "com.vivaldi.Vivaldi")
@@ -416,46 +425,142 @@ def frontmost():
     if app is None:
         return None
     return SimpleNamespace(app=str(app.localizedName() or ""), bundle=str(app.bundleIdentifier() or ""),
-                           pid=app.processIdentifier(), role="", before="", after="", selection="", known=False, site="")
+                           pid=app.processIdentifier(), role="", before="", after="", selection="", known=False, site="",
+                           screen="", there=None, took=0.0)
 
 
-def read_focus(where, limit=200):
+def read_focus(where, limit=200, after=20, selected=None, screen=0, budget=None):
     """Fills in what the focused text field tells Accessibility: the selection and the characters
-    around the cursor. Read-only, any thread; apps that expose nothing leave `where` as it was."""
-    element = AX.AXUIElementCreateApplication(where.pid)
-    AX.AXUIElementSetMessagingTimeout(element, 0.25)  # never wait on a hung app
-    error, focused = AX.AXUIElementCopyAttributeValue(element, "AXFocusedUIElement", None)
-    if error or focused is None:
-        return
+    around the cursor. Read-only, any thread; apps that expose nothing leave `where` as it was.
 
-    def attribute(name):
-        error, value = AX.AXUIElementCopyAttributeValue(focused, name, None)
-        return None if error else value
+    As a dictation ends this reads the little that spacing and casing need (the defaults). As it begins,
+    for the clean-up model, it reads as much as the app gives within `budget` seconds: `limit` characters
+    before the cursor, `after` after it, and of a selection longer than `selected` its two ends. Whatever
+    has not arrived by then is left out, and an app that does not answer a question within a quarter of a
+    second is not asked another. A password field (AXSecureTextField) is never read.
 
-    def text(start, count):
-        if count <= 0:
-            return ""
-        span = AX.AXValueCreate(AX.kAXValueTypeCFRange, (start, count))
-        error, value = AX.AXUIElementCopyParameterizedAttributeValue(focused, "AXStringForRange", span, None)
-        return str(value) if not error and isinstance(value, str) else None
+    In a terminal the "text field" is the whole screen and the cursor it reports is not where the typing
+    goes (a full-screen program draws its own). There `where.known` stays false, as ever: nothing is said
+    about what stands before or after the cursor. With `screen`, the end of what the window shows (or,
+    from a terminal that does not say what it shows, of the text up to the cursor it reports) is taken as
+    `where.screen`: text to look a spelling up in, nothing more.
 
-    where.role = str(attribute("AXSubrole") or attribute("AXRole") or "")
-    if where.role == "AXSecureTextField":
-        return
-    selection = attribute("AXSelectedText")
-    if isinstance(selection, str):
-        where.selection = str(selection)
-    span = attribute("AXSelectedTextRange")
-    if span is None:
-        return
-    ok, caret = AX.AXValueGetValue(span, AX.kAXValueTypeCFRange, None)
-    if not ok or caret is None:
-        return
-    location, length = caret
-    before = text(max(0, location - limit), min(limit, location))
-    if before is not None:
-        where.before, where.after = before, text(location + length, 20) or ""
-        where.known = where.bundle not in TERMINALS
+    `where.there` becomes (characters before the cursor, after it — None if the app does not say how long
+    its text is —, selected); `where.took` the seconds this needed."""
+    start = time.monotonic()
+
+    def late():
+        return budget is not None and time.monotonic() - start > budget
+    try:
+        element = AX.AXUIElementCreateApplication(where.pid)
+        AX.AXUIElementSetMessagingTimeout(element, 0.25)  # never wait on a hung app
+        error, focused = AX.AXUIElementCopyAttributeValue(element, "AXFocusedUIElement", None)
+        if error or focused is None:
+            return
+
+        def attribute(name):
+            error, value = AX.AXUIElementCopyAttributeValue(focused, name, None)
+            return None if error else value
+
+        def text(start, count):
+            if count <= 0:
+                return ""
+            span = AX.AXValueCreate(AX.kAXValueTypeCFRange, (start, count))
+            error, value = AX.AXUIElementCopyParameterizedAttributeValue(focused, "AXStringForRange", span, None)
+            return str(value) if not error and isinstance(value, str) else None
+
+        def span_of(name):
+            value = attribute(name)
+            if value is None:
+                return None
+            ok, found = AX.AXValueGetValue(value, AX.kAXValueTypeCFRange, None)
+            return (int(found[0]), int(found[1])) if ok and found is not None else None
+
+        where.role = str(attribute("AXSubrole") or attribute("AXRole") or "")
+        if where.role == "AXSecureTextField":
+            return
+        if selected is None:                                   # all of the selection, whatever its length: a command works on it
+            selection = attribute("AXSelectedText")
+            if isinstance(selection, str):
+                where.selection = str(selection)
+        caret = span_of("AXSelectedTextRange")
+        if caret is None and selected is not None and not late():
+            selection = attribute("AXSelectedText")            # an app that tells the selection but not where it is
+            if isinstance(selection, str):
+                where.selection = str(selection) if len(selection) <= selected else f"{selection[:selected * 3 // 5]} […] {selection[-(selected * 2 // 5):]}"
+        if caret is None or late():
+            return
+        location, length = caret
+        total = attribute("AXNumberOfCharacters")
+        total = int(total) if isinstance(total, (int, float)) and not isinstance(total, bool) and total >= location + length else None
+        where.there = (location, None if total is None else total - location - length, length)
+        if selected is not None and length:                    # for reference: a long selection is not fetched whole
+            if length <= selected:
+                where.selection = text(location, length) or ""
+                if not where.selection and not late():
+                    selection = attribute("AXSelectedText")
+                    where.selection = str(selection) if isinstance(selection, str) else ""
+            else:
+                head, tail = text(location, selected * 3 // 5), text(location + length - selected * 2 // 5, selected * 2 // 5)
+                where.selection = f"{head} […] {tail}" if head and tail else head or tail or ""
+        if late():
+            return
+        terminal = where.bundle in TERMINALS
+        if terminal and screen:                                # nothing is said about a terminal's cursor: only its screen is wanted
+            limit, after = min(limit, screen), min(after, 20)
+        before = text(max(0, location - limit), min(limit, location))
+        if before is None and limit > 200 and not late():      # an app that will not hand out that much at once
+            before = text(max(0, location - 200), min(200, location))
+        if before is None:
+            return
+        where.before = before
+        where.known = not terminal
+        if late():
+            return
+        for count in (after, 200, 20) if total is None else (min(after, total - location - length),):
+            if count <= after and not where.after and not late():   # (an app that does not say how long its text is
+                where.after = text(location + length, count) or ""   # refuses a range that runs past its end)
+        if screen and terminal and not late():
+            shown = span_of("AXVisibleCharacterRange")
+            if shown is not None and shown[1] > 0:
+                where.screen = text(shown[0] + max(0, shown[1] - screen), min(screen, shown[1])) or ""
+            where.screen = where.screen or where.before[-screen:]
+    finally:
+        where.took = time.monotonic() - start
+
+
+def reference_for(where):
+    """What was read around the cursor (read_focus), as the clean-up model is shown it: a polish.Reference, or
+    None when there is nothing to show. In a terminal that is the end of what the window shows, with the runs
+    of spaces and empty lines that fill a terminal's screen taken out; where an app tells the selection but
+    not where the cursor is, the selection; from a password field, never anything."""
+    from polish import Reference
+    if where is None or where.role == "AXSecureTextField":
+        return None
+    if where.bundle in TERMINALS:
+        shown = re.sub(r"[ \t\xa0]{2,}", "  ", re.sub(r"[ \t\xa0]*\n\s*", "\n", where.screen)).strip()
+        return Reference(screen=shown) if shown else None
+    made = Reference(before=where.before, selected=where.selection, after=where.after) if where.known else Reference(selected=where.selection)
+    return made if made else None
+
+
+def still_there(early, where):
+    """The context that was read as the key went down, if the dictation still lands where it was read: the same
+    app, the same field, and (where the app says) the same text before the cursor, the same selection, the
+    same text after it. `where` is what was read as the dictation ended. A cursor that moved in between, a
+    text that changed, an app that had not answered in time: no context, rather than one that is not true any more."""
+    if early is None or not early.read.is_set() or early.reference is None or where is None:
+        return None
+    then = early.where
+    if where.pid != then.pid:
+        return None
+    if where.bundle in TERMINALS:
+        return early.reference                                # the screen has moved on, perhaps: the spellings on it have not
+    if where.role != then.role or where.known != then.known or where.selection[:500] != then.selection[:500]:
+        return None
+    if where.known and not (then.before.endswith(where.before) and then.after.startswith(where.after)):
+        return None
+    return early.reference
 
 
 def read_site(where):
@@ -1237,10 +1342,11 @@ def finish_text(text, config, style="neutral", before=""):
     return expand(styled(repair(breaks(text), names), style, before, names), {**config.replacements, **config.snippets})
 
 
-def tidy(heard, config, polisher, style="neutral", app="", before=""):
+def tidy(heard, config, polisher, style="neutral", app="", before="", context=None):
     """What was heard, at the clean-up level that is set. None: as heard. Light: without hesitation
     sounds, and through the clean-up model when there is one. Medium: reworded by the model. A
-    model that fails costs nothing but its work: the text goes in the way the rules leave it."""
+    model that fails costs nothing but its work: the text goes in the way the rules leave it.
+    `context`: the text around the cursor (a polish.Reference), which the Light clean-up may look names up in."""
     if config.cleanup == "none":
         return finish_text(heard, config)
     text = unfill(heard, config.language.strip().lower())
@@ -1249,11 +1355,35 @@ def tidy(heard, config, polisher, style="neutral", app="", before=""):
             if config.cleanup == "medium":
                 text = polisher.command(REWORD, text, app=app).strip() or text
             else:
+                more = {"context": context} if context is not None else {}
                 text = polisher.clean(text, style="casual" if style == "very casual" else style, app=app, before=before,
-                                      dictionary=dictionary(config)).strip() or text
+                                      dictionary=dictionary(config), **more).strip() or text
         except Exception as problem:
             log(f"clean-up failed, inserting the plain transcript: {problem}")
     return finish_text(text, config, style, before)
+
+
+def context_note(early, used, last, read=True):
+    """What the log says about a dictation's context: sizes and times, never a word of it. `read`: the app had
+    been read by the time the dictation came by."""
+    if early is None:
+        return ""
+    if not read or early.reference is None:
+        return "; context: " + ("none to read" if read else "not read in time")
+    reference, last = early.reference, last or {}
+    ahead = reference.ahead
+    note = f"; context {reference.sizes()}, read in {early.where.took * 1000:.0f} ms"
+    if ahead is not None and ahead.ok:
+        note += f", warmed in {ahead.ms} ms ({ahead.tokens:,} tokens)"
+    if used is None:
+        return note + ", not used: the cursor or the text had moved"
+    if last.get("job") != "clean":
+        return note + ", not used"
+    if last.get("skipped"):
+        return note + f", not needed ({last['skipped']})"
+    if isinstance(last.get("context"), int):
+        return note + ", sent" + (f", {last['borrowed']} spelling{'s' if last['borrowed'] != 1 else ''} taken from it" if last.get("borrowed") else "")
+    return note + f", not sent ({last.get('context') or 'the model had not read it'})"
 
 
 def unspaced(char):
@@ -1790,6 +1920,7 @@ class Hark:
         self.esc_tap, self.esc_held = None, False  # the tap that keeps Esc from the app in front; an Esc of ours is down
         self.esc_on = False                        # whether we last switched that tap on (see tap_esc)
         self.took = 0.0                   # when the newest dictation or command was made
+        self.early = None                 # what was read around the cursor as this recording began, for the clean-up model (foresee)
         self.status = None
         self.actions = []
         self.settings = None              # the settings page's server, from the first time the menu asks for it (settings_web.py)
@@ -2059,9 +2190,58 @@ class Hark:
         self.recorder.start(lambda problem, started=self.started: self.recording_started(problem, started))
         if uptime() - self.rested > self.WARM_AFTER:
             self.work.put(self.warm)  # on the engine thread, ahead of this dictation's own job
+        self.forget()                    # (a recording that ended without a dictation leaves none; this is the net under that)
+        if self.config.context and self.config.cleanup == "light" and not command and getattr(self.polisher, "reads_ahead", False) and can_control():
+            self.early = self.foresee()
+            if latched and self.early is not None:
+                self.early.go.set()
         if not latched:
             self.arm_timer = timer(self.TAP, lambda: self.arm(due=True))
         self.watchdog = timer(0.3, self.check_still_recording, repeats=True)
+
+    def foresee(self):
+        """Main thread, the key has just gone down: a helper thread reads the text around the cursor, for the
+        clean-up model, and has the model's server read it while the dictation is spoken. Nothing waits for
+        either: a dictation that ends first goes without (shape). The server is asked only once the press has
+        outlasted a tap (`go`, set by arm): fn is also half of fn+arrow, and a tap is not a dictation."""
+        where = frontmost()
+        if where is None:
+            return None
+        early = SimpleNamespace(where=where, reference=None, read=threading.Event(), warmed=threading.Event(), gone=False, go=threading.Event())
+        threading.Thread(target=self.read_ahead, args=(early,), daemon=True).start()
+        return early
+
+    def read_ahead(self, early):
+        """Background, while the microphone is open. (What goes wrong here is named in the log by its kind only:
+        its message could quote the text.)"""
+        try:
+            with objc.autorelease_pool():
+                read_focus(early.where, CONTEXT_BEFORE, CONTEXT_AFTER, CONTEXT_SELECTED, CONTEXT_SCREEN, CONTEXT_TIME)
+            early.reference = reference_for(early.where)
+        except Exception as problem:
+            log(f"could not read the text around the cursor for the clean-up ({type(problem).__name__})")
+        early.read.set()
+        try:
+            if early.reference is not None and early.go.wait(5 * self.TAP) and self.polisher is not None and not early.gone:
+                self.polisher.prepare(early.reference)
+        except Exception as problem:
+            log(f"could not send the text around the cursor ahead ({type(problem).__name__})")
+        early.warmed.set()
+
+    def forget(self, early=None):
+        """A context that no dictation will use after all: its reading by the model's server is stopped, if it
+        is still under way. Without `early`: the one of the recording that is being made."""
+        if early is None:
+            early, self.early = self.early, None
+        if early is None:
+            return
+        early.gone = True                        # read_ahead, if it has not got that far, sends nothing
+        early.go.set()                           # … and need not wait to find that out
+        if early.reference is not None and not early.reference.closed and self.polisher is not None:
+            try:
+                self.polisher.settle(early.reference, wait=False)
+            except Exception as problem:
+                log(f"could not let go of the text around the cursor ({type(problem).__name__})")
 
     def recording_started(self, problem, started):
         if problem is not None:
@@ -2090,6 +2270,8 @@ class Hark:
     def arm(self, due=False, live=False):
         """The HUD and the start sound mean "speak now": only once the microphone is really open."""
         self.due, self.live = self.due or due, self.live or live
+        if self.due and self.early is not None:
+            self.early.go.set()          # more than a tap: the model's server may read the context now
         if self.state != "idle" and self.due and self.live and not self.armed:
             self.armed = True
             if self.config.sounds:
@@ -2125,6 +2307,7 @@ class Hark:
 
     def abandon(self, keep=False):
         self.end_recording_state()
+        self.forget()
         self.recorder.stop(0, self.set_aside if keep else lambda _samples: None)
         self.refresh()
 
@@ -2170,7 +2353,7 @@ class Hark:
         timer(self.PATIENCE + 0.1, self.tap_esc)              # past that the tap is switched off, not left on until the next Esc
         return SimpleNamespace(command=command, insert=insert, instruction=instruction, heard="", enter=False, made=time.monotonic(),
                                where=None, selection="", looked=threading.Event(), pressed=0.0, lag=0.0, opened=0.0, gap=0.0, idle=0.0, engine="",
-                               samples=None, quiet=None, early=False, sited=threading.Event(), given=0.0)
+                               samples=None, quiet=None, early=False, sited=threading.Event(), given=0.0, ahead=None, context="")
 
     def finish(self, insert=True, released=False):
         """`released`: the held key came up. Only that ending may do without the tail, and only when
@@ -2180,6 +2363,7 @@ class Hark:
             return
         take = self.take(self.command, insert)
         take.pressed, take.lag, take.opened, take.idle = self.started, self.lag, self.opened, self.idle
+        take.ahead, self.early = self.early, None
         try:  # (a slip in this reckoning must not leave the microphone open: then the tail, as ever)
             take.quiet = hushed(self.levels, self.loud, time.monotonic())
             take.early = released and not take.command and take.quiet is not None and take.quiet >= self.HUSH
@@ -2281,6 +2465,12 @@ class Hark:
 
     def shape(self, heard, take):
         """Engine thread: from what was heard to what gets inserted."""
+        try:
+            return self.shaped(heard, take)
+        finally:
+            self.forget(take.ahead)  # a context that the clean-up was not given (a snippet, another level, a failure) is let go of
+
+    def shaped(self, heard, take):
         where = take.where
         app = where.app if where else ""
         if take.command:
@@ -2303,7 +2493,13 @@ class Hark:
             if squash(cue) == squash(heard):
                 return str(written)  # the whole dictation was a snippet's cue
         config = SimpleNamespace(**{**vars(self.config), "replacements": {}}) if replaced else self.config
-        return tidy(heard, config, self.polisher, style_for(self.config, where), app, where.before if where and where.known else "")
+        read = take.ahead is not None and take.ahead.read.is_set()   # as of now: the reading may still end while the clean-up runs
+        context = still_there(take.ahead, where) if self.config.context else None
+        was = getattr(self.polisher, "last", None)
+        text = tidy(heard, config, self.polisher, style_for(self.config, where), app, where.before if where and where.known else "", context)
+        last = getattr(self.polisher, "last", None)
+        take.context = context_note(take.ahead, context, last if last is not was else None, read)  # (not what an earlier dictation left there)
+        return text
 
     def transcribed(self, *result):
         self.pending -= 1
@@ -2330,7 +2526,7 @@ class Hark:
                      f" quiet {'not known' if take.quiet is None else f'{take.quiet:.2f} s'} before the end, tail {'skipped' if take.early else 'kept'}") if take.pressed else ""
             log(f"{'command' if take.command else 'dictation'}: {seconds:.1f} s of audio (peak level {loudness:.4f}), speech {heard * 1000:.0f} ms"
                 f"{f' ({take.engine})' if take.engine else ''} + shaping {shaped * 1000:.0f} ms"
-                f" → {len(text)} characters{start}" + (f": {text}" if self.config.log_transcripts else ""))
+                f" → {len(text)} characters{start}{take.context}" + (f": {text}" if self.config.log_transcripts else ""))
             if take.made <= self.skip_until:
                 take.insert = False  # Esc was pressed while this was being worked on
             self.deliver(text, take, seconds)
@@ -2692,6 +2888,41 @@ def polish_text(config, arguments):
     return 0
 
 
+def show_context(config, wait=3.0):
+    """`hark context`: what the field with the cursor gives the clean-up model to look at — in numbers. Not one
+    character of the text is printed, logged or sent anywhere: this only counts."""
+    if not can_control():
+        print(f"Accessibility is not enabled for {HOST_NAME}: Hark cannot read the text around the cursor at all.")
+        return 1
+    print(f"Click into the text field you want to check. Reading it in {wait:.0f} seconds …", flush=True)
+    time.sleep(wait)
+    where = frontmost()
+    if where is None:
+        print("No app is in front.")
+        return 1
+    with objc.autorelease_pool():
+        read_focus(where, CONTEXT_BEFORE, CONTEXT_AFTER, CONTEXT_SELECTED, CONTEXT_SCREEN, CONTEXT_TIME)
+    reference = reference_for(where)
+    terminal, count = where.bundle in TERMINALS, lambda number: "not told" if number is None else f"{number:,}"
+    print(f"app        {where.app or '?'}" + (" (a terminal: only what its window shows is used, as spelling reference)" if terminal else ""))
+    print(f"role       {where.role or 'not told'}")
+    if where.role == "AXSecureTextField":
+        print("available  a password field: never read")
+    elif where.there is None:
+        print("available  the app does not say where the cursor is" + (f"; {len(where.selection):,} characters selected" if where.selection else ""))
+    else:
+        print(f"available  {count(where.there[0])} characters before the cursor, {count(where.there[1])} after it, {count(where.there[2])} selected")
+    print(f"read       {reference.sizes() if reference else 'nothing'}  (at most {CONTEXT_BEFORE:,} before, {CONTEXT_AFTER:,} after, "
+          f"{CONTEXT_SELECTED:,} selected; in a terminal {CONTEXT_SCREEN:,} of the screen)")
+    print(f"time       {where.took * 1000:.0f} ms" + (f" — the limit of {CONTEXT_TIME * 1000:.0f} ms was reached: not everything was read" if where.took > CONTEXT_TIME else ""))
+    qwen = bool(config.cleanup_model) and (Path(config.cleanup_model) / "mtplx_runtime.json").is_file()
+    why = ("there is nothing to send" if not reference else "context = false in the config" if not config.context else
+           f"clean-up is “{config.cleanup}”, and only Light uses it" if config.cleanup != "light" else
+           "the clean-up model is not Qwen 4 (the small model gets no context)" if not qwen else "")
+    print("sent       " + (f"no: {why}" if why else "yes, to the clean-up model on this Mac, as reference for spelling; nothing leaves the Mac, nothing of it is kept"))
+    return 0
+
+
 def history(count):
     path = STATE / "history.jsonl"
     if not path.exists():
@@ -2782,6 +3013,10 @@ def doctor(config):
     report(True, "Config", str(CONFIG) if CONFIG.exists() else f"defaults (no {CONFIG})")
     board = NSPasteboard.generalPasteboard()
     blind = config.restore_clipboard and board.respondsToSelector_("accessBehavior") and board.accessBehavior() != 2
+    qwen = bool(config.cleanup_model) and (Path(config.cleanup_model) / "mtplx_runtime.json").is_file()
+    print("  Text around the cursor: " + ("not looked at (context = false)" if not config.context else
+          "used for spacing and capitals, and shown to the clean-up model as spelling reference (on this Mac only; `./hark context` checks an app)"
+          if qwen and config.cleanup == "light" else "used for spacing and capitals (as reference for the clean-up model: with Qwen 4 and Light clean-up only)"))
     print(f"  hotkey {HOTKEYS[config.hotkey.lower()][0]} · language {config.language} · style {config.style}"
           f" · engine {config.engine} · {len(dictionary(config))} dictionary words" + (" · clipboard cannot be restored (macOS would prompt)" if blind else ""))
     if hint(dictionary(config))[1] < len(dictionary(config)):
@@ -2813,6 +3048,8 @@ def main(arguments):
             return polish_text(config, arguments[1:])
         if command == "doctor" and len(arguments) == 1:
             return doctor(config)
+        if command == "context" and len(arguments) == 1:
+            return show_context(config)
         if command == "add" and len(arguments) >= 2:
             for word in arguments[1:]:
                 entry = " ".join(word.split())
@@ -2828,7 +3065,7 @@ def main(arguments):
     except Exception as problem:
         print(f"error: {problem}", file=sys.stderr)
         return 1
-    print("usage: hark.py [run | transcribe FILE | polish TEXT | polish --command INSTRUCTION [TEXT] | doctor | add WORD… | dictionary | history [N]]"
+    print("usage: hark.py [run | transcribe FILE | polish TEXT | polish --command INSTRUCTION [TEXT] | doctor | context | add WORD… | dictionary | history [N]]"
           "   (normally started through ./hark)", file=sys.stderr)
     return 2
 

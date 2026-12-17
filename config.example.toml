@@ -47,8 +47,11 @@
 #   "code"         literal: commands and identifiers are left as they are
 #style = "auto"
 
-# Look at the text around the cursor (through Accessibility; it stays on this Mac) so that
-# spacing, capitals and names fit what is already there.
+# Look at the text around the cursor (through Accessibility) so that spacing, capitals and names fit
+# what is already there. With Qwen 4 the clean-up also sees that text (up to some 9,000 characters,
+# and the selection) as reference for spelling names and terms the way they are written there.
+# Nothing of it leaves this Mac, and nothing of it is written to the log, the history or anywhere else.
+# `./hark context` says how much a given app hands over.
 #context = true
 
 # The text goes in through the clipboard and ⌘V. Afterwards, put back what was on the clipboard before.
