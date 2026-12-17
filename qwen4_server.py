@@ -56,6 +56,7 @@ def main():
         "MTPLX_FLIGHT_RECORDER": "off", "MTPLX_REQUEST_LOG_JSONL": "off",    # nor a record of each request
         "MTPLX_PLE_GPU": "0",                       # the n-gram table stays on the SSD
         "MTPLX_SESSION_BANK_IDLE_TTL_S": "0",       # the evaluated prompt stays in memory however long the pause
+        "MTPLX_STREAM_PACER": "0",                  # the words of one round are sent together, not spread out for the eye
         "MTPLX_NO_COLOR": "1", "NO_COLOR": "1", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1",
     })
     os.environ.pop("HARK_GUARD", None)              # the guard cannot be switched off from outside

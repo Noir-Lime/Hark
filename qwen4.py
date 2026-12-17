@@ -33,6 +33,8 @@ CREDIT = "Powered by MTPLX, https://github.com/youssofal/mtplx"
 SESSION = os.environ.get("HARK_QWEN4_SESSION") or "hark"    # the server keeps one evaluated prompt per (session, job)
 PLACEHOLDER = re.compile(r"\{\{\s*(\w+)\s*\}\}")
 OPTIONAL = re.compile(r"\[\[(.*?)\]\]", re.DOTALL)
+FINAL = re.compile(r"""[.?!]["'\u201d\u2019)\]]*$""")     # the end of a sentence, with a closing quote or bracket after it or not
+HESITATION = frozenset("um umm uh uhh uhm erm hmm".split())    # sounds that clean-up always takes out
 
 
 def is_pack(folder):
@@ -79,6 +81,35 @@ def tokens(text):
     """About how many tokens a text is, on the generous side (the server counts exactly; this only sizes a limit)."""
     plain = sum(1 for character in text if character.isascii())
     return math.ceil(plain / 3.0 + (len(text) - plain) * 1.2)
+
+
+def plain(word):
+    """A word's letters and digits, in lower case."""
+    return "".join(character for character in word if character.isalnum()).casefold()
+
+
+def complete(said, sofar):
+    """True when `sofar`, a clean-up answer as far as it has arrived, is clearly the whole answer to the dictation
+    `said`, so that nobody has to wait for the server to say that it is finished. All of this must hold:
+
+      * it ends with . ? or ! (a closing quote or bracket may follow), and no quote or bracket in it is left open;
+      * its last word is the last word that was said (letters and digits only, capitals aside);
+      * it has at least as many words as were said, not counting what clean-up takes out anyway: um / uh sounds,
+        and a word said twice in a row.
+
+    Strict on purpose: an answer that left out more than that, turned "four" into "4" at the end, or ends without
+    a mark is not recognised, and is then read to its end as before."""
+    sofar = sofar.rstrip()
+    if not FINAL.search(sofar) or sofar.count('"') % 2:
+        return False
+    if any(sofar.count(left) != sofar.count(right) for left, right in ("()", "[]", "\u201c\u201d")):
+        return False
+    spoken = [word for word in map(plain, said.split()) if word]
+    written = [word for word in map(plain, sofar.split()) if word]
+    if not spoken or not written or written[-1] != spoken[-1]:
+        return False
+    spare = sum(1 for index, word in enumerate(spoken) if word in HESITATION or (index and word == spoken[index - 1]))
+    return len(written) >= len(spoken) - spare
 
 
 class Busy(ConnectionError):
@@ -249,6 +280,7 @@ class Server:
 class Engine:
     PATIENCE = 300.0        # seconds a start may take before it counts as failed (a first start takes about 90)
     TRIES = 3               # starts in a row that may fail before the engine gives up until asked again
+    EARLY = ("clean",)      # jobs whose answer is the request's text again, tidied: its end can be recognised (complete)
 
     def __init__(self, pack, *, log=None):
         self.log = log or (lambda message: None)
@@ -329,19 +361,20 @@ class Engine:
         self.fresh.add(name)
         self.wake.set()
 
-    def chat(self, messages, cap, deadline, session="hark"):
+    def chat(self, messages, cap, deadline, session="hark", said=None):
         """One request, streamed. Returns (text, finish reason, usage). Raises TimeoutError past the deadline:
         the connection is closed then, which makes the server drop the request. `session` names the job to the
         server: requests of one session share what the server keeps evaluated of their common prompt, and the
         server takes one request of a session at a time, so a request that finds it busy (this process's own
-        warm-up, or a second Hark process) waits its turn."""
+        warm-up, a second Hark process, or the end of an answer that was accepted early) waits its turn.
+        `said` is the dictation, when the answer is its clean-up: see request."""
         end = time.monotonic() + deadline
         if not self.turn.acquire(timeout=max(0.0, deadline)):
             raise TimeoutError("deadline")
         try:
             while True:
                 try:
-                    return self.request(messages, cap, max(0.05, end - time.monotonic()), session)
+                    return self.request(messages, cap, max(0.05, end - time.monotonic()), session, said)
                 except Busy:
                     if time.monotonic() + 0.05 >= end:
                         raise TimeoutError("deadline") from None
@@ -349,9 +382,15 @@ class Engine:
         finally:
             self.turn.release()
 
-    def request(self, messages, cap, deadline, session):
+    def request(self, messages, cap, deadline, session, said=None):
         """Each request has a connection of its own: the server closes one that sat unused for five seconds, and a
-        request sent down such a connection is lost (the next dictation after any pause was, before this)."""
+        request sent down such a connection is lost (the next dictation after any pause was, before this).
+
+        The server says that an answer is finished some 50 ms after its last word has arrived. With `said` (the
+        dictation that the answer is the clean-up of) the answer is taken as soon as its text is clearly whole
+        (complete), as a normal "stop"; the connection is closed, as it is past the deadline, and the server
+        drops what was left of the request. The token counts then come from the server's progress note, which
+        is ahead of the text; without that note nothing is taken early."""
         end = time.monotonic() + deadline
         body = json.dumps({"model": "qwen4", "messages": messages, "temperature": 0, "max_tokens": int(cap),
                            "enable_thinking": False, "stream": True, "stream_options": {"include_usage": True}})
@@ -365,7 +404,7 @@ class Engine:
             if answer.status != 200:
                 detail = answer.read(2000).decode("utf-8", "replace")
                 raise (Busy if answer.status == 409 else ConnectionError)(f"the server answered {answer.status}: {detail[:300]}")
-            pieces, finish, usage, first = [], "", {}, None
+            pieces, finish, usage, first, progress = [], "", {}, None, {}
             while True:
                 left = end - time.monotonic()
                 if left <= 0:
@@ -384,15 +423,25 @@ class Engine:
                     detail = json.dumps(event["error"])[:300]
                     raise (Busy if "in flight" in detail else ConnectionError)(f"the server answered: {detail}")
                 usage = event.get("usage") or usage
+                progress = event.get("mtplx_progress") or progress
+                grown = False
                 for choice in event.get("choices") or ():
                     piece = (choice.get("delta") or {}).get("content")
                     if piece:
                         first = first or time.monotonic()
                         pieces.append(piece)
+                        grown = True
                     finish = choice.get("finish_reason") or finish
+                if grown and said and not finish and not usage and complete(said, "".join(pieces)):
+                    kept, read = progress.get("cached_tokens"), progress.get("new_prefill_tokens")
+                    if isinstance(kept, int) and isinstance(read, int):    # what run() needs to know about the prompt
+                        usage = {"prompt_tokens": kept + read, "prompt_tokens_details": {"cached_tokens": kept}}
+                        finish = "stop"
+                        break
         finally:
             self.link = None
-            link.close()                                 # also what makes the server drop a request that ran out of time
+            link.close()                                 # also what makes the server drop a request that ran out of time,
+                                                         # or one whose answer was whole before the server said so
         return "".join(pieces), finish, {**usage, "first_ms": round((first - end + deadline) * 1000) if first else None}
 
     def run(self, name, request, *, deadline=None, max_tokens=None, **unused):
@@ -403,8 +452,10 @@ class Engine:
             self.wake.set()
             return {"output": "", "finish": "loading", "why": self.why}
         start = time.monotonic()
+        said = str(request.get("text") or "") if name in self.EARLY else None
         try:
-            text, finish, usage = self.chat(prompt.messages(request), max_tokens or prompt.cap(request), deadline or 60.0, session=f"{SESSION}-{name}")
+            text, finish, usage = self.chat(prompt.messages(request), max_tokens or prompt.cap(request), deadline or 60.0,
+                                            session=f"{SESSION}-{name}", said=said)
         except TimeoutError:
             return {"output": "", "finish": "deadline", "ms": round((time.monotonic() - start) * 1000)}
         except (OSError, ValueError, http.client.HTTPException) as trouble:

@@ -7,7 +7,8 @@
 The model is whichever the folder holds. A Qwen 4 pack (Qwen4-35B-A3B in MTPLX's format) is served by a local
 MTPLX server that qwen4.py keeps running: about 25 GB of memory, a 25-word dictation in about 0.4 s. Anything
 else is taken for Nanbeige4.3-3B with its authors' 4-bit weights, run in this process by cleanlm.py through MLX:
-about 5 GB, slower, and weaker at commands.
+about 5 GB, slower, and weaker at commands. A single word, and a short sentence that is already written the way
+it is typed (see plain), are not sent to either: the answer is known without the wait.
 
 What comes out goes through guard.py and guard2.py before Hark sees it: an answer that is not the dictation
 itself — a reply, a remark, words that were never said, a "not" that went missing, the wrong side of a
@@ -15,6 +16,7 @@ correction — is set aside and the caller keeps its own text.
 
 Qwen 4 is Powered by MTPLX (https://github.com/youssofal/mtplx).
 """
+import difflib
 import json
 import re
 import threading
@@ -41,6 +43,13 @@ def length(text):
     return len(text.split()) + len(PACKED.findall(text)) // 2
 
 
+def close(term, said):
+    """Does this dictionary term look like one of these lower-case words?"""
+    return any(piece.lower() in said or any(piece[:1].lower() == word[:1] and abs(len(piece) - len(word)) <= 2
+                                              and piece[:3].lower() == word[:3] for word in said)
+               for piece in WORD.findall(term))
+
+
 def relevant(dictionary, text, most=40):
     """The dictionary terms this text could be about: all of a list of ordinary size (a misheard term rarely
     looks like its spelling, so guessing which ones matter loses the very terms that do), else the ones that
@@ -49,15 +58,75 @@ def relevant(dictionary, text, most=40):
     if len(terms) <= most:
         return terms
     said = {word.lower() for word in WORD.findall(text)}
-    def close(term):
-        return any(piece.lower() in said or any(piece[:1].lower() == word[:1] and abs(len(piece) - len(word)) <= 2
-                                                  and piece[:3].lower() == word[:3] for word in said)
-                   for piece in WORD.findall(term))
-    return [term for term in terms if close(term)][:most]
+    return [term for term in terms if close(term, said)][:most]
+
+
+# A short sentence that the speech engine already wrote the way it is typed needs no model: plain words, a capital
+# at the start, one mark at the end. "Thanks, that works for me." is one; "file.txt", "3 pm", "a-b" and "GitHub" are not.
+ONE = r"(?:[A-Z]?[a-z]+|[A-Z]+)(?:['’][a-z]+)?"
+SENTENCE = re.compile(rf"(?=[A-Z]){ONE}(?:,? {ONE})*[.?!]")
+# Words that may be work for the model, and so keep it: a hesitation or filler, a correction, punctuation or layout
+# that was spoken, items counted off, a shell command. ("like" and "at" are innocent most of the time; telling when
+# takes the model.)
+CUES = frozenset("""um umm uh uhh uhm er err erm hmm hm mm mhm ah eh huh like well basically literally
+    no nope wait sorry actually rather scratch instead oops correction meant
+    comma period colon semicolon dash hyphen slash backslash underscore quote quotes unquote bracket brackets
+    parenthesis parentheses exclamation ellipsis asterisk backtick hashtag ampersand newline paragraph bullet at dot
+    first second third firstly secondly thirdly number
+    git npm npx pip sudo brew docker kubectl python bash zsh curl ssh grep cd ls mkdir chmod""".split())
+CUE_PHRASES = ("you know", "i mean", "sort of", "kind of", "my bad", "make that", "full stop", "question mark",
+               "new line", "next line", "line break")
+COUNTED = frozenset("one two three four five".split())             # one of them is a number; two may be a list being counted off
+MAIL = frozenset("hi hello hey dear regards sincerely cheers".split())   # in an e-mail the model sets a greeting on a line of its own
+ABBREVIATIONS = frozenset("etc inc ltd co jr sr vs st ave mr mrs ms dr prof".split())   # their full stop is theirs
+ALIKE = str.maketrans("bvfcqgjzd", "pppkkkkst")
+
+
+def sound(word):
+    """Roughly how a word sounds: its consonants, the ones that are easily heard for each other written alike,
+    after "a" when it begins with a vowel ("Shivon" and "Siobhan" are both "spn")."""
+    word = word.lower().replace("ph", "f").replace("x", "ks").translate(ALIKE)
+    return ("a" if word[:1] in tuple("aeiou") else "") + re.sub(r"(.)\1+", r"\1", re.sub("[^a-z]|[aeiouyhw]", "", word))
+
+
+def resembles(dictionary, said):
+    """Could one of these words be a dictionary term, spelled right or misheard? By its letters, as in relevant(),
+    or by its sound, alone or run together with the next word ("post gress", "cube control"). Sounds of fewer
+    than three consonants say too little: such a term is found by its letters only."""
+    heard = {sound(word) for word in [*said, *map("".join, zip(said, said[1:]))]}
+    heard = {theirs for theirs in heard if len(theirs) > 2}
+    def alike(mine):
+        return len(mine) > 2 and any(mine == theirs or min(len(mine), len(theirs)) > 3 and (mine in theirs or theirs in mine)
+                                     or mine[0] == theirs[0] and difflib.SequenceMatcher(None, mine, theirs).ratio() >= 0.8
+                                     for theirs in heard)
+    return any(close(term, set(said)) or any(alike(sound(piece)) for piece in (*WORD.findall(term), "".join(WORD.findall(term))))
+               for term in dictionary if term and term.strip())
+
+
+def plain(text, style="neutral", dictionary=(), most=8):
+    """What the model would make of a short plain sentence, without asking it: the sentence itself, in a chat
+    without its full stop. None when it is not that plain; then the model is asked, as before."""
+    if not SENTENCE.fullmatch(text) or text.count(" ") >= most:
+        return None                                     # not written like one plain sentence, or a long one
+    said = [word.strip(",.?!").lower() for word in text.split()]
+    spoken = " " + " ".join(said) + " "
+    if (CUES.intersection(said) or any(f" {phrase} " in spoken for phrase in CUE_PHRASES) or sum(word in COUNTED for word in said) > 1
+            or any(said[at:at + size] == said[at + size:at + 2 * size] for size in (1, 2, 3) for at in range(len(said) - 2 * size + 1))):
+        return None                                     # a cue, or words said twice in a row
+    if resembles(dictionary, said):
+        return None                                     # a name or term of the user's may be in it, misheard
+    if style == "casual":                               # "a single short sentence gets no full stop at the end"
+        if text[-1] != ".":
+            return text
+        return text[:-1] if len(said[-1]) > 1 and said[-1] not in ABBREVIATIONS else None
+    if style == "formal":
+        return None if "," in text or MAIL.intersection(said) else text
+    return text if style == "neutral" else None         # in a code editor a sentence may be a command
 
 
 class Polisher:
     SHORTEST = 2        # words: a single word has nothing for a model to improve, and should not wait for one
+    PLAIN = 8           # words: up to here a plain sentence (see plain) is not sent to the model either; 0: every one is sent
     LONGEST = 120       # words: beyond this a dictation is left as the rules tidy it (the model would take too long)
     PATIENCE = 4.0      # seconds: the longest anyone waits for the model, whatever the length
 
@@ -95,13 +164,18 @@ class Polisher:
     def clean(self, text, *, style="neutral", app="", before="", dictionary=()):
         """The dictation as the speaker meant to type it — or the text as given, when the model has nothing
         to add, takes too long, or returns something that is not the dictation."""
-        words = length(text)
+        words, dictionary = length(text), tuple(dictionary)
         self.last = {"job": "clean", "words": words, "used": False}
         if words < self.SHORTEST or words > self.LONGEST:
+            self.last["skipped"] = "short" if words < self.SHORTEST else "long"
             return text                                 # too short to improve; too long to be worth the wait (for now)
         terms = relevant(dictionary, text)
         request = {"text": text, "style": style if style in ("casual", "formal", "code") else "neutral", "app": app,
                    "dictionary": ", ".join(terms)}
+        ready = plain(text, request["style"], dictionary, self.PLAIN)   # the whole dictionary: terms may be only a part of it
+        if ready is not None and (ready == text or self.guard.check(text, ready, style=style, dictionary=terms, before=before)[0]):
+            self.last["skipped"] = "plain"              # what the model would answer is known: nobody waits for it
+            return ready
         start = time.monotonic()
         result = self.engine.run("clean", request, deadline=min(0.8 + 0.035 * words, self.PATIENCE))
         took = round((time.monotonic() - start) * 1000)

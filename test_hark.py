@@ -36,8 +36,9 @@ def wav_bytes(name):
 
 
 class FakeRecorder:
-    """`outcomes` scripts the next starts: (seconds until the microphone reports, error or None)."""
-    def __init__(self): self.pcm, self.active, self.starts, self.stops, self.outcomes, self.stopped = b"", False, 0, 0, [], 0.0
+    """`outcomes` scripts the next starts: (seconds until the microphone reports, error or None).
+    `loudness` is what the level meter reads (dBFS); `tails` are the tails each stop was asked for."""
+    def __init__(self): self.pcm, self.active, self.starts, self.stops, self.outcomes, self.stopped, self.loudness, self.tails = b"", False, 0, 0, [], 0.0, -30.0, []
     def start(self, done):
         delay, problem = self.outcomes.pop(0) if self.outcomes else (0, None)
         self.active = problem is None; self.starts += 1
@@ -45,9 +46,9 @@ class FakeRecorder:
         else: hark.on_main(done, problem)
     def stop(self, tail, done):
         pcm = self.pcm if self.active else None
-        self.active = False; self.stops += 1; self.stopped = time.monotonic()
+        self.active = False; self.stops += 1; self.stopped = time.monotonic(); self.tails.append(tail)
         hark.on_main(done, pcm)
-    def level(self): return -30.0
+    def level(self): return self.loudness
 
 
 class FakeSpeakers:
@@ -631,7 +632,7 @@ real_model = os.environ.get("HARK_TEST_REAL_MODEL") == "1"
 if not real_model:
     hark.load_polisher = lambda _config: StandIn()
 h = hark.Hark(config)
-fake = FakeRecorder(); h.recorder = fake; h.hud.level = fake.level
+fake = FakeRecorder(); h.recorder = fake   # (the HUD asks h.hear() for the level, which asks the recorder)
 speakers = hark.SPEAKERS = FakeSpeakers()
 delivered, copied, place = [], [], {"where": at(), "selection_by_copy": ""}
 hark.microphone = lambda: "allowed"
@@ -783,6 +784,73 @@ fn(True); spin(0.08); fn(False); spin(0.1); fn(True); spin(0.05); fn(False); spi
 check("hands-free: speakers muted while latched", speakers.muted)
 h.handle(event(KEYDOWN, 53, 0)); wait_idle()
 check("hands-free: Esc cancels and un-mutes", h.state == "idle" and not delivered and not fake.active and not speakers.muted)
+
+# 9b. the tail after the key comes up: skipped only when the level meter heard the speaker stop a while before
+def metered(*levels, step=1 / 30):   # readings one after the other, the last of them one step before the moment 10.0
+    return [(10.0 - step * (len(levels) - n), level) for n, level in enumerate(levels)]
+def near(value, wanted): return value is not None and abs(value - wanted) < 0.001
+check("hushed: the time since the last sound; nothing known when nobody was heard; quiet is under −45 dB and 20 dB under the loudest",
+      near(hark.hushed(metered(*[-20.0] * 5, *[-60.0] * 12), -20.0, 10.0), 0.4) and near(hark.hushed(metered(*[-60.0] * 12), -20.0, 10.0), 0.4)
+      and hark.hushed(metered(*[-60.0] * 12, -20.0), -20.0, 10.0) == 0.0 and hark.hushed(metered(*[-60.0] * 12), -36.0, 10.0) is None and hark.hushed([], -160.0, 10.0) is None
+      and hark.hushed(metered(*[-44.0] * 12), -20.0, 10.0) == 0.0 and near(hark.hushed(metered(*[-46.0] * 12), -20.0, 10.0), 0.4)
+      and hark.hushed(metered(*[-47.0] * 12), -30.0, 10.0) == 0.0 and near(hark.hushed(metered(*[-51.0] * 12), -30.0, 10.0), 0.4),
+      repr([hark.hushed(metered(*[-20.0] * 5, *[-60.0] * 12), -20.0, 10.0), hark.hushed(metered(*[-47.0] * 12), -30.0, 10.0)]))
+check("hushed: too few readings say little — none at all, old ones, or a hole in them: counted only as far back as they are close together",
+      hark.hushed([], -20.0, 10.0) == 0.0 and near(hark.hushed(metered(-60.0, -60.0), -20.0, 10.0), 2 / 30) and hark.hushed(metered(*[-60.0] * 12), -20.0, 10.2) == 0.0
+      and near(hark.hushed([(9.5, -60.0), (9.53, -60.0), (9.56, -60.0), (9.94, -60.0), (9.97, -60.0)], -20.0, 10.0), 0.06),
+      repr([hark.hushed(metered(-60.0, -60.0), -20.0, 10.0), hark.hushed([(9.5, -60.0), (9.53, -60.0), (9.56, -60.0), (9.94, -60.0), (9.97, -60.0)], -20.0, 10.0)]))
+real_log, said = hark.log, []
+hark.log = said.append
+fake.pcm = wav_bytes("short.wav")
+def dictate(*levels, hands_free=False, during=None):
+    """One dictation while the meter reads each (dBFS, seconds) in turn: the tail its recording got, and its line in the log."""
+    said.clear(); delivered.clear(); fake.tails.clear()
+    if hands_free: fn(True); spin(0.08); fn(False); spin(0.1)
+    fn(True)
+    if hands_free: spin(0.05); fn(False)
+    for level, seconds in levels:
+        fake.loudness = level; spin(seconds)
+        if during: during()
+    if hands_free: fn(True)
+    fn(False); wait_idle(); fake.loudness = -30.0
+    return fake.tails[-1], next((line for line in said if line.startswith("dictation:")), "")
+tail, line = dictate((-20.0, 0.7), (-60.0, 0.5))
+check("tail: the speaker had stopped half a second before the key came up → no tail, and the dictation arrives as ever",
+      tail == 0 and len(delivered) == 1 and delivered[0].startswith("Can you send me"), f"tail {tail}; {delivered!r}")
+check("tail: the log line says how long it had been quiet and that the tail was skipped — numbers, none of the words",
+      re.search(r"; quiet 0\.[45]\d s before the end, tail skipped$", line) is not None and "Can you" not in line, line)
+tail, line = dictate((-20.0, 1.0))
+check("tail: speech up to the release → the tail, as ever", tail == h.TAIL and line.endswith("; quiet 0.00 s before the end, tail kept"), f"tail {tail}; {line}")
+tail, line = dictate((-20.0, 0.7), (-60.0, 0.2))
+check("tail: quiet for a moment only → the tail", tail == h.TAIL and re.search(r"; quiet 0\.[12]\d s before the end, tail kept$", line) is not None, f"tail {tail}; {line}")
+tail, line = dictate((-20.0, 0.3), (-60.0, 0.25))
+check("tail: a short press, too few readings to tell → the tail", tail == h.TAIL and line.endswith("tail kept"), f"tail {tail}; {line}")
+tail, line = dictate((-38.0, 1.2))
+check("tail: a steady noise that nobody was heard above → the tail, and nothing is said about quiet", tail == h.TAIL and line.endswith("; quiet not known before the end, tail kept"), f"tail {tail}; {line}")
+noisy, soft = dictate((-20.0, 0.7), (-40.0, 0.5)), dictate((-30.0, 0.7), (-47.0, 0.5))
+check("tail: a room that stays noisy after the last word, or one not far enough under a soft voice → the tail",
+      noisy[0] == soft[0] == h.TAIL and noisy[1].endswith("; quiet 0.00 s before the end, tail kept") and soft[1].endswith("; quiet 0.00 s before the end, tail kept"), repr((noisy, soft)))
+tail, line = dictate((-20.0, 0.7), (-60.0, 0.5), during=lambda: h.flash("Less than a minute left"))
+check("tail: the pill showed a note, so the meter was not read at the end → the tail", tail == h.TAIL and line.endswith("; quiet 0.00 s before the end, tail kept"), f"tail {tail}; {line}")
+h.note = None; h.refresh()
+tail, line = dictate((-20.0, 0.7), (-60.0, 0.5), hands_free=True)
+check("tail: hands-free ends with a tap, and keeps its tail however quiet it was",
+      tail == h.TAIL and len(delivered) == 1 and re.search(r"; quiet 0\.[45]\d s before the end, tail kept$", line) is not None, f"tail {tail}; {line}")
+# … and what the tail used to give time for is still waited for: the cursor's surroundings, the page's address
+ticks, sites, real_style = [], [], hark.style_for
+def slow_focus(where, wait=0.1):
+    before = h.hud.view.hud_tick; time.sleep(wait); ticks.append(h.hud.view.hud_tick - before)
+    where.before = "We could meet"
+def slow_site(where): time.sleep(0.03); where.site = "app.slack.com"
+hark.read_focus, hark.read_site = slow_focus, slow_site
+hark.style_for = lambda config, where: (sites.append(getattr(where, "site", "")), real_style(config, where))[1]
+tail, line = dictate((-20.0, 0.7), (-60.0, 0.5))
+check("tail skipped: the cursor's surroundings are still waited for (the main thread free meanwhile), and the page's address",
+      tail == 0 and len(delivered) == 1 and delivered[0].startswith(" Can you send me") and ticks[-1] >= 2 and sites[0] == "app.slack.com", f"tail {tail}; {delivered!r}; ticks {ticks}; sites {sites}")
+hark.read_focus = lambda where: slow_focus(where, 0.3)
+tail, line = dictate((-20.0, 0.7), (-60.0, 0.5))
+check("tail skipped: surroundings that take longer to read than the tail are waited for as before", tail == 0 and len(delivered) == 1 and delivered[0].startswith(" Can you send me"), f"tail {tail}; {delivered!r}")
+hark.read_focus, hark.read_site, hark.style_for, hark.log = (lambda where: None), (lambda where: None), real_style, real_log
 
 # 10. missed key-up: watchdog notices the key is no longer down
 delivered.clear(); fake.pcm = wav_bytes("short.wav")

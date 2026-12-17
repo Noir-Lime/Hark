@@ -614,6 +614,30 @@ def loudest(pcm):
     return math.sqrt(best / window)
 
 
+# The recorder's level meter, in dBFS, as the HUD reads it while a recording shows. For comparison:
+# clean() draws the line between a soft voice and room noise at an RMS of 0.01, which is −40 dB, and
+# the HUD's bars start at −55 dB.
+VOICE = -35.0   # a recording whose loudest reading is over this had someone speaking
+ROOM = -45.0    # a reading under this, and …
+DROP = 20.0     # … this far under the loudest of its recording, is the room and not the voice
+
+
+def hushed(readings, loud, now):
+    """For how long a recording has been quiet as it ends, going by the level meter: `readings` are
+    its latest (when, dBFS) pairs, oldest first, `loud` the loudest reading of the whole recording.
+    Counted back from `now` to the last sound, and only as far as the readings follow each other
+    closely: a hole in them could hide a word — so never more than the readings span (Hark.hear()
+    keeps half a second). None when the meter never heard anyone speak."""
+    if loud < VOICE:
+        return None
+    quiet, since = min(ROOM, loud - DROP), now
+    for when, level in reversed(readings):
+        if level >= quiet or since - when > 0.08:  # (0.08 s: one reading of 30 a second may be missed, not two)
+            break
+        since = when
+    return now - since
+
+
 class Recorder:
     """Microphone capture. A fresh AVAudioRecorder per dictation (robust to AirPods and docks coming
     and going) writes a WAV into a private folder; it is read back and deleted as recording stops."""
@@ -1715,7 +1739,8 @@ class Hark:
     CHORD = 1.0         # another key this soon after the press means a shortcut; later it is ignored
     KEEP = 10.0         # Esc on a recording older than this stops it but keeps the text
     PATIENCE = 30.0     # Esc stays ours this long after a recording, while its text is being worked on
-    TAIL = 0.2          # keep listening this long after the key comes up
+    TAIL = 0.2          # keep listening this long after the key comes up …
+    HUSH = 0.35         # … unless the level meter heard nothing for this long before it did: then no syllable is still in flight
     WARM_AFTER = 120    # idle for longer than this, the models are run once while you start to speak
     LIMIT = 1200        # longest recording, seconds
 
@@ -1727,7 +1752,7 @@ class Hark:
         self.others = (FN | COMMAND | OPTION | CONTROL | SHIFT) & ~self.family & ~self.command_key
         self.recorder = Recorder()
         self.keeper = Keeper()            # for the recordings that are kept (keep_audio); idle otherwise
-        self.hud = HUD(self.recorder.level)
+        self.hud = HUD(self.hear)
         self.bridge = Bridge.alloc().init()
         self.bridge.hark = self
         self.tally = Tally()
@@ -1744,6 +1769,7 @@ class Hark:
         self.started = 0.0                # when the hotkey went down (the event's own time)
         self.lag = self.opened = 0.0      # how long the key event took to reach us / the microphone to open
         self.idle = 0.0                   # how long the models had rested when this recording began
+        self.levels, self.loud = deque(), -160.0  # this recording's level readings: (when, dBFS) of the last half second, and the loudest
         self.rested = uptime()            # when the models were last used: after a pause they are warmed while you speak
         self.last_tap = 0.0
         self.chord = None                 # (⇧ or ⌥, when): the hotkey went down with that one modifier held
@@ -2007,7 +2033,7 @@ class Hark:
                 self.last_tap = 0.0 if self.command else when  # maybe the first half of a double-tap
                 self.cancel(None)
             else:
-                self.finish()
+                self.finish(released=True)
 
     # ---- recording
 
@@ -2026,6 +2052,7 @@ class Hark:
         self.command, self.warned, self.note, self.dropped = command, False, None, None
         self.started = when or time.monotonic()
         self.lag, self.opened, self.idle = time.monotonic() - self.started, 0.0, uptime() - self.rested
+        self.levels, self.loud = deque(), -160.0
         self.ignore_up = False
         self.armed = self.live = False
         self.due = latched               # hands-free shows at once; a hold once it has outlasted a tap
@@ -2047,6 +2074,18 @@ class Hark:
         else:
             self.opened = time.monotonic() - self.started
             self.arm(live=True)
+
+    def hear(self):
+        """The loudness for the HUD's bars, which ask for it about 30 times a second while a recording
+        shows. The last half second of answers is kept, and the loudest: finish() asks them whether
+        the speaker had stopped a while before the key came up."""
+        level, now = self.recorder.level(), time.monotonic()
+        if level > -160.0:  # (−160 is also "no answer": nothing is recording, or the recorder is busy)
+            self.loud = max(self.loud, level)
+            self.levels.append((now, level))
+            while now - self.levels[0][0] > 0.5:
+                self.levels.popleft()
+        return level
 
     def arm(self, due=False, live=False):
         """The HUD and the start sound mean "speak now": only once the microphone is really open."""
@@ -2131,16 +2170,23 @@ class Hark:
         timer(self.PATIENCE + 0.1, self.tap_esc)              # past that the tap is switched off, not left on until the next Esc
         return SimpleNamespace(command=command, insert=insert, instruction=instruction, heard="", enter=False, made=time.monotonic(),
                                where=None, selection="", looked=threading.Event(), pressed=0.0, lag=0.0, opened=0.0, gap=0.0, idle=0.0, engine="",
-                               samples=None)
+                               samples=None, quiet=None, early=False, sited=threading.Event())
 
-    def finish(self, insert=True):
+    def finish(self, insert=True, released=False):
+        """`released`: the held key came up. Only that ending may do without the tail, and only when
+        the level readings say clearly that the speaker had been quiet for a while by then."""
         if self.state == "idle":
             return
         take = self.take(self.command, insert)
         take.pressed, take.lag, take.opened, take.idle = self.started, self.lag, self.opened, self.idle
+        try:  # (a slip in this reckoning must not leave the microphone open: then the tail, as ever)
+            take.quiet = hushed(self.levels, self.loud, time.monotonic())
+            take.early = released and take.quiet is not None and take.quiet >= self.HUSH
+        except Exception as problem:
+            log(f"could not tell how quiet the recording was at its end: {problem}")
         self.end_recording_state(unmute=False)  # the microphone stays open for the tail
         self.pending += 1
-        self.recorder.stop(self.TAIL, lambda samples: self.transcribe(samples, take))  # first: nothing below can leave it running
+        self.recorder.stop(0 if take.early else self.TAIL, lambda samples: self.transcribe(samples, take))  # first: nothing below can leave it running
         self.locate(take)
         self.refresh()
 
@@ -2148,9 +2194,10 @@ class Hark:
         """Main thread: which app will get the text; a helper thread then asks it about the cursor."""
         take.where = frontmost()
         if take.where is not None and (self.config.context or take.command) and can_control():
-            threading.Thread(target=self.look, args=(take,), daemon=True).start()  # done well within the tail
+            threading.Thread(target=self.look, args=(take,), daemon=True).start()  # done well within the tail (without one: placed() and shape())
         else:
             take.looked.set()
+            take.sited.set()
 
     def transform(self, instruction):
         """Menu → Transform Selection: a command whose instruction is stored instead of spoken."""
@@ -2173,8 +2220,9 @@ class Hark:
         try:
             with objc.autorelease_pool():
                 read_site(take.where)  # for the style only, which is chosen after the transcription: nothing waits for this
-        except Exception as problem:
+        except Exception as problem:   # (but shape(), for a recording that had no tail)
             log(f"could not read the page's address: {problem}")
+        take.sited.set()
 
     # ---- transcription
 
@@ -2184,6 +2232,14 @@ class Hark:
             SPEAKERS.restore()  # unless the next recording has begun already; its end un-mutes
         if samples and take.pressed:  # what the recording lacks of the time since the key went down, at most
             take.gap = max(0.0, self.recorder.stopped - take.pressed - len(samples) / 4 / RATE)
+        self.placed(samples, take)
+
+    def placed(self, samples, take):
+        """Main thread: on, once it is known where the text will land (or that the app does not say)."""
+        if take.early and not take.looked.is_set() and time.monotonic() - take.made < self.TAIL:
+            # No tail went by while the cursor's surroundings were read. The read keeps the time the tail
+            # gave it, with the main thread free as it was then; after that, the wait below, as ever.
+            return timer(0.005, lambda: self.placed(samples, take))
         take.looked.wait(0.5)
         where = take.where
         take.selection = where.selection if where else ""
@@ -2229,6 +2285,8 @@ class Hark:
             if self.polisher is None:
                 raise RuntimeError("commands need the clean-up model, which is not installed")
             return self.polisher.command(heard, take.selection, app=app).strip()
+        if take.early:  # no tail went by while the page's address was read (it picks the style): it keeps the time the tail gave it
+            take.sited.wait(max(0.0, take.made + self.TAIL - time.monotonic()))
         replaced = False
         if self.config.press_enter:
             rest, take.enter = without_enter(heard)
@@ -2266,7 +2324,8 @@ class Hark:
                        "The microphone is silent — muted, or the wrong input?" if seconds > 0.5 and loudness < 1e-4 else "No speech heard")
         else:
             start = (f"; key seen after {take.lag * 1000:.0f} ms, microphone open after {take.opened * 1000:.0f} ms,"
-                     f" at most {take.gap * 1000:.0f} ms missing at the start, models idle for {take.idle:.0f} s before") if take.pressed else ""
+                     f" at most {take.gap * 1000:.0f} ms missing at the start, models idle for {take.idle:.0f} s before;"
+                     f" quiet {'not known' if take.quiet is None else f'{take.quiet:.2f} s'} before the end, tail {'skipped' if take.early else 'kept'}") if take.pressed else ""
             log(f"{'command' if take.command else 'dictation'}: {seconds:.1f} s of audio (peak level {loudness:.4f}), speech {heard * 1000:.0f} ms"
                 f"{f' ({take.engine})' if take.engine else ''} + shaping {shaped * 1000:.0f} ms"
                 f" → {len(text)} characters{start}" + (f": {text}" if self.config.log_transcripts else ""))

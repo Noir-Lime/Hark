@@ -29,7 +29,7 @@ level, the style, recent transcripts and the transforms.
    punctuation, and formats spoken lists. A guard then compares the result with what you said: a reply, a remark, markup you did not
    dictate, words you never said, a number or a "not" that changed are thrown away and the rule-tidied
    text is used instead, so the model can improve a dictation but not replace it. A single word skips
-   the model.
+   the model, and so does a short plain sentence (below).
 4. **Style** — capitals, the final full stop and spacing are fitted to the app in front (chat apps casual,
    mail formal, terminals and editors literal) and to the text around the cursor.
 
@@ -282,6 +282,31 @@ model; a path picks one, `""` turns the model off.
 **The guard** (`guard.py`, then the stricter `guard2.py`) is the same for both: text that it rejects is
 logged with the reason ("clean-up model: answer set aside (…)") but not with your words.
 
+**Sentences that skip the model** (`plain` in `polish.py`, both models). "See you tomorrow." comes back from
+the model exactly as it went in, about 0.3 s later, so it is not sent. That holds for a dictation of at most
+eight words that the speech engine wrote as one plain sentence — a capital at the start, one `.`, `?` or `!`
+at the end, between them only words, commas and apostrophes — and that gives the model nothing to do:
+
+- no hesitation or filler (um, uh, like, you know, I mean, sort of, kind of, well …), no word or phrase said
+  twice in a row;
+- no correction cue (no, wait, sorry, actually, rather, instead, scratch that, my bad …);
+- no spoken punctuation or layout (comma, period, full stop, question mark, colon, dash, slash, new line,
+  quote, bracket, at, dot …), no counting off (first, second, number, or two of one / two / three);
+- no digit, nothing that looks like code, an address or a file name (`notes.txt`, `a_b`, `GitHub`, `git …`);
+- no word that looks or sounds like an entry of your dictionary, alone or run together with the next word
+  ("Shivon" for Siobhan, "post gress" for PostgreSQL);
+- the style is neutral, formal (without a comma, a greeting or a sign-off: the model lays those out) or
+  casual; in a code editor every sentence goes to the model.
+
+"like" and "at" are innocent most of the time, but telling when takes the model, so they keep it. In the
+casual styles the sentence comes back without its full stop, which is what the model does there. Anything
+else — nine words, no final mark, a lower-case start, two sentences, letters beyond a to z — goes to the
+model as before, and so does everything when `PLAIN = 0` is set in `polish.py`. `test_polish_skip.py` holds
+the table of sentences for both ways, and checks that what is typed in the end is the same as with the model.
+What the rule cannot see is a plain-looking sentence that the model would still have improved: a comma the
+speech engine left out, a false start without a repeated word, a dictionary term misheard as something that
+neither looks nor sounds like it, and corrections in a language other than English written with a to z only.
+
 ## Compared with Wispr Flow
 
 Matched locally: push-to-talk and hands-free dictation, automatic clean-up at three levels, command mode
@@ -323,6 +348,7 @@ team dictionaries, whispering mode, and the cloud models' quality on long or tan
     whisper/build.sh   builds the library without cmake; downloads and verifies the speech models
     models/            the models (not in git)
     test_hark.py       the tests
+    test_polish_skip.py   the tests of which sentences skip the clean-up model (about a second, no model)
     test_settings.py   the tests of the settings page; with --serve FOLDER, its server alone
     test_settings_data.py       … that it does not lose or damage the files it writes
     test_settings_security.py   … who may reach its server
