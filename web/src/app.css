@@ -1,0 +1,282 @@
+/* The settings page's looks: plain, the system's font and colours, light and dark. */
+
+:root {
+  color-scheme: light dark;
+  --line: color-mix(in srgb, CanvasText 18%, Canvas);
+  --edge: color-mix(in srgb, CanvasText 40%, Canvas);
+  --soft: color-mix(in srgb, CanvasText 65%, Canvas);
+  --bad: #b3261e;
+  --focus: #0a60ff;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bad: #ff8a80;
+    --focus: #7ab0ff;
+  }
+}
+
+html {
+  font: 14px/1.45 system-ui, sans-serif;
+  background: Canvas;
+  color: CanvasText;
+}
+
+body {
+  margin: 0 auto;
+  max-width: 44rem;
+  padding: 0 1rem 2rem;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+h1 {
+  font-size: 1.25rem;
+  margin: 0.8rem 0 0.5rem;
+}
+
+h2 {
+  font-size: 1rem;
+  margin: 1.6rem 0 0.2rem;
+}
+
+p {
+  margin: 0.4rem 0;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* The title, the tabs and the status line stay in view above a long list. */
+header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding-top: 0.1rem;
+  background: Canvas;
+  border-bottom: 1px solid var(--line);
+}
+
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+
+[role="tab"] {
+  border: 0;
+  background: none;
+  color: inherit;
+}
+
+[role="tab"][aria-selected="true"] {
+  background: CanvasText;
+  color: Canvas;
+}
+
+.status {
+  min-height: 1.45em;
+  overflow-wrap: anywhere;
+}
+
+.status.error,
+.problem {
+  color: var(--bad);
+  font-weight: 600;
+}
+
+.notice {
+  margin-top: 1rem;
+  padding: 0.5rem 1rem;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+}
+
+.about,
+.count,
+.hint,
+.when,
+.heard,
+footer {
+  color: var(--soft);
+}
+
+main {
+  padding-top: 0.4rem;
+}
+
+label {
+  font-weight: 600;
+}
+
+input[type="text"],
+input[type="search"],
+textarea {
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 0.3rem 0.45rem;
+  font: inherit;
+  color: FieldText;
+  background: Field;
+  border: 1px solid var(--edge);
+  border-radius: 5px;
+}
+
+textarea {
+  resize: vertical;
+}
+
+button {
+  padding: 0.3rem 0.7rem;
+  font: inherit;
+  color: ButtonText;
+  background: ButtonFace;
+  border: 1px solid var(--edge);
+  border-radius: 5px;
+}
+
+button:disabled {
+  opacity: 0.5;
+}
+
+/* A label, a field and a button side by side; they wrap in a narrow window. */
+.line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.6rem 0;
+}
+
+.line input {
+  flex: 1 1 10rem;
+}
+
+.line .count {
+  flex: 1 1 auto;
+  margin: 0;
+}
+
+/* The form of a replacement or a snippet: each label above its field. */
+.pair {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0.6rem 0 1rem;
+}
+
+.pair input,
+.pair textarea {
+  width: 100%;
+}
+
+.pair label {
+  margin-top: 0.3rem;
+}
+
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem;
+  margin-top: 0.4rem;
+}
+
+.list {
+  margin: 0.5rem 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--line);
+}
+
+.list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.35rem 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.term {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.both {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 0.2rem 0.75rem;
+}
+
+.text,
+.heard {
+  white-space: pre-wrap; /* a snippet's line breaks are shown */
+  overflow-wrap: anywhere;
+}
+
+.entries li {
+  display: block;
+}
+
+.entries .pair {
+  margin: 0.4rem 0 0;
+}
+
+.entries .buttons {
+  margin: 0.4rem 0 0.2rem;
+}
+
+/* What the user says was really said: set apart from what Hark typed. */
+.said {
+  padding-left: 0.5rem;
+  border-left: 3px solid var(--focus);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Terms that Hark suggests for the dictionary, under the status line. */
+.offers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0 0 0.5rem;
+}
+
+.when {
+  font-size: 0.85rem;
+}
+
+fieldset {
+  margin: 0.8rem 0;
+  padding: 0.4rem 0.8rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+legend {
+  padding: 0 0.3rem;
+  font-weight: 600;
+}
+
+.pick {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  padding: 0.15rem 0;
+  font-weight: normal;
+}
+
+footer {
+  margin-top: 2.5rem;
+  font-size: 0.85rem;
+}
+
+@media (max-width: 30rem) {
+  .both {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

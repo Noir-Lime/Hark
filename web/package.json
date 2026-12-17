@@ -1,0 +1,18 @@
+{
+  "name": "hark-settings",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun run build.ts",
+    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "test": "bun test"
+  },
+  "devDependencies": {
+    "@happy-dom/global-registrator": "21.0.4",
+    "@types/bun": "1.4.5",
+    "happy-dom": "21.0.4",
+    "svelte": "5.57.2",
+    "svelte-check": "4.6.0",
+    "typescript": "6.0.3"
+  }
+}

@@ -1,0 +1,1 @@
+Let's refactor the Kubernetes deployment to use a rolling update, bump the Python version to three point twelve, and make sure the JSON schema validation runs in the CI pipeline before we merge the pull request.

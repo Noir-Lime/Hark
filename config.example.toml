@@ -1,0 +1,105 @@
+# Hark settings. `hark config` copies this to ~/.config/hark/config.toml and opens it;
+# run `hark restart` after saving. A line like  #hotkey = "fn"  shows a default: to change a
+# setting, remove the # in front of it and edit the value.
+# (The menu-bar menu changes cleanup, style and mute_while_recording for you and writes them here.)
+
+# Key to hold: "fn", "rightOption", "rightCommand", "rightControl" or "rightShift".
+# Held together with Control (Option, if the hotkey is rightControl) it gives a command instead:
+# what you say is applied to the selected text, or answered at the cursor when nothing is selected.
+#hotkey = "fn"
+
+# Language you speak ("en", "zh", "de", "ja", …) or "auto" to detect it each time.
+#language = "en"
+
+# Names and jargon you say often, comma separated. `hark add WORD` keeps a longer list.
+#vocabulary = ""
+
+# Which speech model listens:
+#   "auto"      Parakeet, which is several times faster, for the 25 European languages it knows;
+#               Whisper for every other language, for language = "auto", and to double-check
+#               anything of three words or fewer, where Parakeet is at its weakest.
+#   "whisper"   always Whisper: slower, but the only one that takes your dictionary as a hint.
+#   "parakeet"  always Parakeet: Whisper is not loaded at all (saves 2 GB of memory).
+#engine = "auto"
+
+# The two model files (relative to the Hark folder, or absolute paths).
+#model = "models/ggml-large-v3-turbo.bin"
+#parakeet_model = "models/ggml-parakeet-tdt-0.6b-v3-q8_0.bin"
+
+# How much every dictation is tidied by the local language model:
+#   "none"    exactly what was heard, hesitations and all
+#   "light"   without fillers and false starts, corrections applied ("at four, no wait, five"),
+#             grammar and punctuation fixed, spoken lists as lists — your words otherwise
+#   "medium"  the same, and reworded for clarity and conciseness
+#cleanup = "light"
+
+# Folder holding that model. "auto" takes Qwen 4 (models/qwen4-mtplx/pack: about 25 GB of memory, the better
+# and faster one) when it is installed, else the small model (models/cleanup: about 5 GB).
+# "" = never load one: plain transcripts, no commands, least memory.
+#cleanup_model = "auto"
+
+# Style: "auto" goes by the app in front (chat apps casual, mail formal, terminals and editors
+# literal), or always one of
+#   "neutral"      capitals and punctuation as spoken
+#   "casual"       a short message ends without a full stop
+#   "very casual"  the same, and sentences start in lower case
+#   "formal"       complete sentences and punctuation
+#   "code"         literal: commands and identifiers are left as they are
+#style = "auto"
+
+# Look at the text around the cursor (through Accessibility; it stays on this Mac) so that
+# spacing, capitals and names fit what is already there.
+#context = true
+
+# The text goes in through the clipboard and ⌘V. Afterwards, put back what was on the clipboard before.
+#restore_clipboard = true
+
+# Where the cursor's surroundings are unknown, end each dictation with a space.
+#trailing_space = true
+
+# Double-tap the hotkey to keep recording without holding it; tap again to finish, Esc to cancel.
+#hands_free = true
+
+# Soft click when recording starts and when the text lands.
+#sounds = true
+
+# Silence the speakers while the microphone is open, so music or a call is not transcribed.
+#mute_while_recording = false
+
+# End a dictation with the words "press enter" and Return is pressed after the text goes in.
+#press_enter = false
+
+# Keep what you dictate in a file only you can read (`hark history`). Off: nothing you say is stored.
+#history = false
+
+# With history on, also keep the sound of each dictation: 16-bit WAV files that only you can read, in
+# ~/Library/Application Support/Hark/kept. On the settings page you can then play a dictation and say
+# what you really said. Off: every recording is deleted as soon as it has been transcribed.
+#keep_audio = false
+
+# The most room, in megabytes, for kept recordings that have no correction: beyond it the oldest are
+# deleted. A recording with a correction is never deleted for you.
+#keep_audio_mb = 1000
+
+# false: the log only records timings. true: it also records what you said.
+#log_transcripts = false
+
+# Tone per app (its name or bundle identifier) or, in a browser, per website (its host name);
+# wins over the built-in choices.
+[styles]
+# "Notes" = "casual"
+# "app.slack.com" = "formal"
+
+# Say the cue, get the text: alone as a whole dictation, or inside a sentence.
+[snippets]
+# "my calendar link" = "https://example.com/book-a-time"
+
+# Fix-ups applied to every dictation: "what it writes" = "what you want".
+[replacements]
+# "cloud code" = "Claude Code"
+
+# Menu → Transform Selection: instructions applied to the selected text without speaking.
+# These two are built in; the table as written here replaces them, so keep the ones you want.
+[transforms]
+"Polish" = "Rewrite this so it is clearer and more concise. Keep my meaning and my tone."
+"Turn into a prompt" = "Turn these rough notes into a clear, well-structured prompt for an AI assistant."

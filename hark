@@ -1,0 +1,303 @@
+#!/bin/zsh
+# hark — control the Hark dictation script.
+#
+# macOS attributes Hark's microphone and Accessibility permissions to the app you start it
+# from, so start it from the terminal app you gave those permissions to (e.g. iTerm).
+
+emulate -L zsh
+setopt err_exit no_unset pipe_fail no_bg_nice   # (zsh would start the background job at low priority)
+
+export HARK_HOME="${0:A:h}"
+export PYTHONUTF8=1
+PYTHON="$HARK_HOME/.venv/bin/python"
+SCRIPT="$HARK_HOME/hark.py"
+STATE_DIR="$HOME/Library/Application Support/Hark"
+PIDFILE="$STATE_DIR/hark.pid"
+LOG="$HOME/Library/Logs/Hark/hark.log"
+CONFIG="$HOME/.config/hark/config.toml"
+
+# Prints the pid of the running instance, or fails.
+running_pid() {
+  local pid
+  [[ -r "$PIDFILE" ]] || return 1
+  pid="$(<"$PIDFILE")"
+  [[ "$pid" == <-> ]] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  [[ "$(ps -o command= -p "$pid" 2>/dev/null)" == *"/hark.py run" ]] || return 1
+  print -r -- "$pid"
+}
+
+need_python() {
+  [[ -x "$PYTHON" ]] && return 0
+  print -u2 "Hark is not set up yet. Run: hark setup"
+  exit 1
+}
+
+usage() {
+  cat <<'EOF'
+usage: hark <command>
+
+  start       start Hark in the background (this terminal app gets the permission prompts)
+  stop        stop it
+  restart     stop, then start (needed after editing the config)
+  status      is it running? plus the last few log lines
+  autostart   on | off: start Hark whenever a shell opens in this terminal app
+  doctor      check permissions, models and settings without starting anything
+
+  settings    open the settings page in your browser: dictionary, replacements, snippets, switches, history
+  add         teach it a spelling:  hark add Anthropic kubectl "Claude Code"
+  dictionary  open the list of spellings
+  config      open the config file (created from the example if missing)
+  history     show the last dictations (kept only with  history = true):  hark history 50
+
+  selftest    speak a test sentence with the system voice and transcribe it (no microphone)
+  transcribe  transcribe an audio file:  hark transcribe recording.wav
+  polish      try the clean-up step on text:  hark polish "um so I think, no wait, I know"
+              or a command:  hark polish --command "make this formal" "hey can u send it"
+  setup       create the Python environment, build the speech library, download the models
+  log         follow the log
+  run         run in the foreground (Ctrl-C to quit)
+EOF
+}
+
+cmd="${1:-help}"
+(( $# )) && shift
+
+case "$cmd" in
+  start)
+    need_python
+    quiet=0
+    [[ "${1:-}" == "--quiet" ]] && quiet=1   # for shell start-up files: no output, no waiting
+    if pid=$(running_pid); then
+      (( quiet )) || print "Hark is already running (pid $pid)."
+      exit 0
+    fi
+    mkdir -p "${LOG:h}" "$STATE_DIR"
+    if [[ -f "$LOG" ]] && (( $(stat -f %z "$LOG") > 2000000 )); then mv -f "$LOG" "$LOG.1"; fi
+    # Detached from this shell, but still attributed to this terminal app for permissions.
+    nohup "$PYTHON" "$SCRIPT" run >>"$LOG" 2>&1 </dev/null &!
+    child=$!
+    (( quiet )) && exit 0
+    for _ in {1..60}; do
+      if pid=$(running_pid); then
+        print "Hark is running (pid $pid). Hold the hotkey (fn unless you changed it) and speak."
+        print "If macOS asks, allow the microphone and enable Accessibility for this terminal app; 'hark doctor' shows what is missing."
+        exit 0
+      fi
+      kill -0 "$child" 2>/dev/null || break   # it has exited already (a config error?): show the log now
+      sleep 0.25
+    done
+    print "Hark did not come up. Last log lines:"
+    tail -n 20 "$LOG" 2>/dev/null || true
+    exit 1
+    ;;
+
+  stop)
+    if pid=$(running_pid); then
+      kill "$pid"
+      for _ in {1..40}; do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+      done
+      if kill -0 "$pid" 2>/dev/null; then kill -9 "$pid"; fi
+      print "Hark stopped."
+    else
+      print "Hark is not running."
+    fi
+    rm -f "$STATE_DIR"/recording/*.wav(N)   # stopped mid-sentence: nothing spoken stays on disk
+    ;;
+
+  restart)
+    "$0" stop
+    "$0" start
+    ;;
+
+  status)
+    if pid=$(running_pid); then
+      print "Hark is running (pid $pid)."
+    else
+      print "Hark is not running. Start it with: hark start"
+    fi
+    if [[ -f "$LOG" ]]; then
+      print -r -- "--- $LOG"
+      tail -n 8 "$LOG"
+    fi
+    ;;
+
+  run)
+    need_python
+    exec "$PYTHON" "$SCRIPT" run
+    ;;
+
+  doctor)
+    need_python
+    exec "$PYTHON" "$SCRIPT" doctor
+    ;;
+
+  transcribe)
+    need_python
+    if (( $# != 1 )); then
+      print -u2 "usage: hark transcribe FILE"
+      exit 2
+    fi
+    exec "$PYTHON" "$SCRIPT" transcribe "${1:A}"
+    ;;
+
+  selftest)
+    need_python
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    sentence="This is a quick test of local dictation on this Mac."
+    print "Speaking into a file (silently): $sentence"
+    say -o "$tmp/test.aiff" "$sentence"
+    print -n "Transcribed: "
+    "$PYTHON" "$SCRIPT" transcribe "$tmp/test.aiff"
+    ;;
+
+  setup)
+    # Python 3.12+ from python.org (the build this Mac's software policy allows).
+    if [[ ! -x "$PYTHON" ]]; then
+      base="${HARK_PYTHON:-}"
+      if [[ -z "$base" ]]; then
+        for candidate in /Library/Frameworks/Python.framework/Versions/3.<->/bin/python3.<->(Nn); do
+          if "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2>/dev/null; then base="$candidate"; fi
+        done
+      fi
+      if [[ -z "$base" ]]; then
+        print -u2 "No Python 3.12+ found. Install one from https://www.python.org/downloads/macos/ and run 'hark setup' again."
+        exit 1
+      fi
+      print "Creating $HARK_HOME/.venv with $base"
+      "$base" -m venv --clear "$HARK_HOME/.venv"   # --clear also repairs one whose Python went away
+    fi
+    "$PYTHON" -m pip install --quiet --disable-pip-version-check --only-binary=:all: -r "$HARK_HOME/requirements.txt"
+    print "Python environment ready."
+    "$HARK_HOME/whisper/build.sh" "$@" || exit $?
+    # The clean-up model (Nanbeige4.3-3B, the authors' 4-bit weights). Hark works without it: dictations are
+    # then tidied by rule and voice commands are off. HARK_NO_CLEANUP=1 skips the download.
+    if [[ -z "${HARK_NO_CLEANUP:-}" && ! -d "$HARK_HOME/models/cleanup" ]]; then
+      print "Clean-up model: a 4.0 GB download (resumable), then a few seconds of converting."
+      "$PYTHON" "$HARK_HOME/model_install.py" "$HARK_HOME/models/cleanup" \
+        || print -u2 "The clean-up model was not installed; Hark works without it. 'hark setup' tries again."
+    fi
+    ;;
+
+  config)
+    if [[ ! -f "$CONFIG" ]]; then
+      mkdir -p "${CONFIG:h}"
+      cp "$HARK_HOME/config.example.toml" "$CONFIG"
+      print "Created $CONFIG"
+    fi
+    open -t "$CONFIG"
+    print "Run 'hark restart' after saving."
+    ;;
+
+  settings)
+    if pid=$(running_pid); then
+      kill -INFO "$pid"   # the running Hark opens its settings page, as its menu does; the page's address is never printed
+      print "The settings page is opening in your browser."
+    else
+      print -u2 "Hark is not running: 'hark start' first, then 'hark settings'."
+      exit 1
+    fi
+    ;;
+
+  add)
+    if (( $# == 0 )); then
+      print -u2 'usage: hark add WORD…   (quote an entry that has spaces: hark add "Claude Code")'
+      exit 2
+    fi
+    need_python
+    exec "$PYTHON" "$SCRIPT" add "$@"
+    ;;
+
+  dictionary)
+    need_python
+    exec "$PYTHON" "$SCRIPT" dictionary
+    ;;
+
+  history)
+    need_python
+    exec "$PYTHON" "$SCRIPT" history "$@"
+    ;;
+
+  polish)
+    need_python
+    if (( $# == 0 )); then
+      print -u2 'usage: hark polish TEXT…   or   hark polish --command INSTRUCTION [TEXT…]'
+      exit 2
+    fi
+    exec "$PYTHON" "$SCRIPT" polish "$@"
+    ;;
+
+  autostart)
+    # A marked block in the zsh start-up file. Hark has to be started by the terminal app that holds
+    # its permissions, so the block only fires in shells of the app this command was run from.
+    rc="${ZDOTDIR:-$HOME}/.zshrc"
+    first="# >>> hark autostart >>>"
+    last="# <<< hark autostart <<<"
+    remove_block() {   # exactly the three lines "on" wrote; everything else in the file stays byte for byte
+      [[ -f "$rc" ]] && grep -qxF -- "$first" "$rc" || return 1
+      local kept
+      kept="$(mktemp)"
+      # Byte by byte (LC_ALL=C): in a UTF-8 locale sed gives up at the first byte that is not UTF-8 and writes nothing.
+      # Called as a condition, so err_exit is off in here: every step that fails must leave the file alone.
+      if ! LC_ALL=C sed "/^$first\$/{\$!N;\$!N;/\\n$last\$/d;}" "$rc" > "$kept"; then
+        rm -f "$kept"; print -u2 -r -- "Could not read $rc: nothing was changed."; exit 1
+      fi
+      if cmp -s "$kept" "$rc"; then rm -f "$kept"; return 1; fi
+      if ! cat "$kept" > "$rc"; then   # written in place, so a symlinked dotfile stays a symlink
+        rm -f "$kept"; exit 1
+      fi
+      rm -f "$kept"
+    }
+    edited() {   # a first marker that is not followed by exactly one line and the last marker: not ours to rewrite
+      [[ -f "$rc" ]] && grep -qxF -- "$first" "$rc" || return 1
+      print -u2 -r -- "A Hark block that was changed by hand is still in $rc: remove it there${1:-}."
+    }
+    case "${1:-}" in
+      on)
+        app="${__CFBundleIdentifier:-}"
+        if [[ -z "$app" ]]; then
+          print -u2 "Run this in the terminal app that has Hark's permissions."
+          exit 1
+        fi
+        remove_block || true
+        if edited ", then run this again"; then exit 1; fi   # adding another block would start Hark twice per shell
+        if [[ -s "$rc" && -n "$(tail -c 1 "$rc")" ]]; then print >> "$rc"; fi   # a last line without its newline
+        {
+          print -r -- "$first"
+          print -r -- "[[ -o interactive && \"\${__CFBundleIdentifier:-}\" == \"$app\" ]] && \"$HARK_HOME/hark\" start --quiet"
+          print -r -- "$last"
+        } >> "$rc"
+        print -r -- "Hark now starts whenever a shell opens in this terminal app ($app). Undo with: hark autostart off"
+        ;;
+      off)
+        if remove_block; then
+          print -r -- "Removed from $rc."
+          if edited; then exit 1; fi
+        elif edited; then
+          exit 1
+        else
+          print "Autostart was not on."
+        fi
+        ;;
+      *)
+        if [[ -f "$rc" ]] && grep -qxF -- "$first" "$rc"; then print -r -- "Autostart is on (see $rc)."; else print "Autostart is off. Turn it on with: hark autostart on"; fi
+        ;;
+    esac
+    ;;
+
+  log)
+    exec tail -n 40 -f "$LOG"
+    ;;
+
+  help|-h|--help)
+    usage
+    ;;
+
+  *)
+    usage >&2
+    exit 2
+    ;;
+esac
