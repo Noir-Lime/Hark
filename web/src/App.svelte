@@ -4,6 +4,8 @@
   import { loadHistory, loadRecording, loadState, NotConnected, send, sendHistory, type Change, type Done, type History, type HistoryChange, type State } from "./lib/api";
   import Dictionary from "./Dictionary.svelte";
   import HistoryList from "./History.svelte";
+  import Icon from "./Icon.svelte";
+  import Mark from "./Mark.svelte";
   import Pairs from "./Pairs.svelte";
   import Settings from "./Settings.svelte";
 
@@ -192,8 +194,18 @@
     tab = next;
     said = QUIET;
     offers = [];
+    scrollTo(0, 0); // a section begins at its title
     if (tab === "history" && hark) void entries(); // every time it is chosen: there may have been a dictation since
   }
+
+  // In a narrow window the tabs are one row that scrolls sideways: the chosen one is brought to its middle.
+  $effect(() => {
+    const chosen = hark && document.getElementById(`tab-${tab}`);
+    const row = chosen && chosen.parentElement;
+    if (!row) return;
+    const [inner, outer] = [chosen.getBoundingClientRect(), row.getBoundingClientRect()];
+    row.scrollLeft += inner.left + inner.width / 2 - (outer.left + outer.width / 2);
+  });
 
   void reload();
 </script>
@@ -207,7 +219,10 @@
 />
 
 <header>
-  <h1>Hark settings</h1>
+  <div class="brand">
+    <Mark live={connected} />
+    <h1>Hark <span>settings</span></h1>
+  </div>
   {#if hark}
     <div class="tabs" role="tablist" aria-label="Sections">
       {#each TABS as [id, title] (id)}
@@ -219,24 +234,30 @@
           onclick={() => {
             location.hash = id;
             show(id);
-          }}>{title}</button
+          }}><Icon name={id} />{title}</button
         >
       {/each}
     </div>
   {/if}
-  <p class={["status", line.error && "error"]} role="status" aria-live="polite">{line.error ? "Problem: " : ""}{line.text}</p>
-  {#if offers.length}
-    <p class="offers">
-      {#each offers as term (term)}
-        <button disabled={off} onclick={() => accept(term)}>Add “{term}” to the dictionary</button>
-      {/each}
+  <!-- What Hark says about a change shows the way Hark's own notes do: in its pill, at the bottom. -->
+  <div class="hud">
+    <p class={["status", line.error && "error"]} role="status" aria-live="polite">
+      {#key line}{#if line.text}<span class="flash">{line.error ? "Problem: " : ""}{line.text}</span>{/if}{/key}
     </p>
-  {/if}
+    {#if offers.length}
+      <p class="offers">
+        {#each offers as term (term)}
+          <button disabled={off} onclick={() => accept(term)}><Icon name="plus" />Add “{term}” to the dictionary</button>
+        {/each}
+      </p>
+    {/if}
+  </div>
 </header>
 
 <main>
   {#if !connected}
     <div class="notice" role="alert">
+      <Icon name="off" />
       <p><strong>Hark’s settings page is no longer connected.</strong></p>
       <p>
         Choose Settings… in Hark’s menu to open it again.
@@ -255,6 +276,7 @@
     {#if hark.problem}<p class="problem" role="alert">{hark.problem}</p>{/if}
 
     <div role="tabpanel" id="panel-dictionary" aria-labelledby="tab-dictionary" hidden={tab !== "dictionary"}>
+      <h2 class="title">Dictionary</h2>
       <Dictionary
         terms={hark.dictionary}
         vocabulary={hark.vocabulary}
@@ -266,6 +288,7 @@
     </div>
 
     <div role="tabpanel" id="panel-replacements" aria-labelledby="tab-replacements" hidden={tab !== "replacements"}>
+      <h2 class="title">Replacements</h2>
       <Pairs
         name="replacement"
         about="Fix-ups applied to every dictation: when Hark writes the one, you get the other."
@@ -281,6 +304,7 @@
     </div>
 
     <div role="tabpanel" id="panel-snippets" aria-labelledby="tab-snippets" hidden={tab !== "snippets"}>
+      <h2 class="title">Snippets</h2>
       <Pairs
         name="snippet"
         about="Say the cue, get the text: alone as a whole dictation, or inside a sentence."
@@ -296,10 +320,12 @@
     </div>
 
     <div role="tabpanel" id="panel-settings" aria-labelledby="tab-settings" hidden={tab !== "settings"}>
+      <h2 class="title">Settings</h2>
       <Settings choices={hark.choices} switches={hark.switches} sending={off} set={(key, value) => change({ to: "settings", key, value })} />
     </div>
 
     <div role="tabpanel" id="panel-history" aria-labelledby="tab-history" hidden={tab !== "history"}>
+      <h2 class="title">History</h2>
       <HistoryList
         {history}
         {unread}
@@ -323,6 +349,6 @@
 </main>
 
 <footer>
-  <p>Everything here stays on this Mac.</p>
-  <p>Clean-up model powered by MTPLX — github.com/youssofal/mtplx</p>
+  <p><Icon name="lock" />Everything here stays on this Mac.</p>
+  <p class="credit">Clean-up model powered by MTPLX<span class="dash">{" — "}</span><span class="where">github.com/youssofal/mtplx</span></p>
 </footer>

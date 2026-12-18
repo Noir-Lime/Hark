@@ -24,7 +24,7 @@
   }
 </script>
 
-<label class="pick">
+<label class="pick switch">
   <input type="checkbox" checked={chosen ?? item.value} aria-describedby={item.hint ? `hint-${where}-${item.key}` : undefined} onchange={change} />
-  <span>{item.title}{#if item.hint}<span class="hint" id={`hint-${where}-${item.key}`}>{` — ${item.hint}`}</span>{/if}</span>
+  <span><span class="name">{item.title}</span>{#if item.hint}<span class="hint" id={`hint-${where}-${item.key}`}><span class="dash">{" — "}</span>{item.hint}</span>{/if}</span>
 </label>

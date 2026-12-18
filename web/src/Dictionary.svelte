@@ -1,5 +1,7 @@
 <script lang="ts">
   // The dictionary: add a term, remove a term, look one up.
+  import Icon from "./Icon.svelte";
+
   type Props = {
     terms: string[];
     vocabulary: string[]; // terms from the config file: shown, not editable here
@@ -35,33 +37,37 @@
 
 <p class="about">Names and words that Hark should spell the way you write them here.</p>
 
-<form class="line" onsubmit={submit}>
-  <label for="term">Add a term</label>
-  <input id="term" type="text" bind:value={draft} bind:this={field} maxlength={limit} required autocomplete="off" spellcheck="false" />
+<form class="capsule" onsubmit={submit}>
+  <Icon name="plus" />
+  <label class="unseen" for="term">Add a term</label>
+  <input id="term" type="text" placeholder="A name or a word, spelled your way" bind:value={draft} bind:this={field} maxlength={limit} required autocomplete="off" spellcheck="false" />
   <button disabled={sending}>Add</button>
 </form>
 
 <div class="line">
   <p class="count">{count}</p>
   {#if terms.length > CROWD}
-    <label for="filter">Filter</label>
-    <input id="filter" type="search" bind:value={filter} autocomplete="off" spellcheck="false" />
+    <span class="capsule small">
+      <Icon name="search" />
+      <label class="unseen" for="filter">Filter</label>
+      <input id="filter" type="search" placeholder="Filter" bind:value={filter} autocomplete="off" spellcheck="false" />
+    </span>
   {/if}
 </div>
 
-<ul class="list">
+<ul class="list chips">
   {#each shown as term (term)}
     <li>
       <span class="term">{term}</span>
-      <button disabled={sending} aria-label={`Remove ${term}`} onclick={() => remove(term)}>Remove</button>
+      <button class="round" disabled={sending} aria-label={`Remove ${term}`} onclick={() => remove(term)}><Icon name="x" /><span class="unseen">Remove</span></button>
     </li>
   {/each}
 </ul>
 
 {#if vocabulary.length}
-  <h2>From the config file</h2>
+  <h3>From the config file</h3>
   <p class="about">These come from the vocabulary setting in Hark’s config file. They are used like the terms above, and are not editable here.</p>
-  <ul class="list">
+  <ul class="list chips fixed">
     {#each vocabulary as term (term)}
       <li><span class="term">{term}</span></li>
     {/each}

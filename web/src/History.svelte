@@ -3,6 +3,9 @@
   // really said. Hark keeps that correction beside the entry's recording, to learn the voice from later.
   import { tick } from "svelte";
   import type { Entry, History, Switch as Setting } from "./lib/api";
+  import { levels, type Wave } from "./lib/wave";
+  import { compare } from "./lib/words";
+  import Icon from "./Icon.svelte";
   import Switch from "./Switch.svelte";
 
   type Props = {
@@ -42,16 +45,38 @@
   let playing = $state<string | null>(null); // the entry whose recording is being fetched or played
   let player: HTMLAudioElement;
   let address = ""; // the recording that the player holds, as a blob address
+  let wave = $state.raw<Wave | null>(null); // how loud that recording is from beginning to end, once that has been read from it
+  let sounding = $state(false); // it has begun to sound
+
+  const STAMP = /^(\d{4})-(\d\d)-(\d\d) (\d\d:\d\d)(:\d\d)$/; // an entry's time, as Hark writes it
+  const DAY = new Intl.DateTimeFormat("en-US", { weekday: "long", month: "long", day: "numeric" });
+  const DAY_OF_YEAR = new Intl.DateTimeFormat("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" });
+
+  /** "Today", "Yesterday", "Monday, December 14": the heading over the entries of one day. */
+  function dayName(year: number, month: number, day: number): string {
+    const now = new Date();
+    const then = new Date(year, month - 1, day);
+    const days = Math.round((new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() - then.getTime()) / 86_400_000);
+    return days === 0 ? "Today" : days === 1 ? "Yesterday" : (year === now.getFullYear() ? DAY : DAY_OF_YEAR).format(then);
+  }
 
   // Each entry with its key in the list: its id — with a number after it, should an id ever come twice.
+  // With it, its time in parts (the day is said once, over the first entry of that day, and the row
+  // shows the hour), and which words a correction changed.
   const rows = $derived.by(() => {
     const seen = new Map<string, number>();
     const listed = history?.entries ?? [];
     const beyond = [...new Set([...Object.keys(drafts), ...(playing ? [playing] : [])])].filter((id) => held[id] && !listed.some((entry) => entry.id === id)).map((id) => held[id]);
+    let date = "";
     return [...listed, ...beyond].map((entry) => {
       const before = seen.get(entry.id) ?? 0;
       seen.set(entry.id, before + 1);
-      return { entry, key: before ? `${entry.id} ${before}` : entry.id };
+      const stamp = STAMP.exec(entry.time);
+      const on = stamp ? `${stamp[1]}-${stamp[2]}-${stamp[3]}` : "";
+      const day = stamp && on !== date ? dayName(Number(stamp[1]), Number(stamp[2]), Number(stamp[3])) : undefined;
+      date = on;
+      const basis = entry.kind === "command" ? entry.heard || entry.text : entry.text || entry.heard; // what the correction took the place of
+      return { entry, key: before ? `${entry.id} ${before}` : entry.id, stamp, day, basis, changed: entry.correction ? compare(basis, entry.correction) : null };
     });
   });
 
@@ -151,6 +176,8 @@
   /** Stops the player and lets go of its recording. */
   function stop(): void {
     playing = null;
+    wave = null;
+    sounding = false;
     player.pause();
     player.removeAttribute("src");
     player.load();
@@ -176,8 +203,12 @@
     }
     const mine = (address = URL.createObjectURL(sound));
     player.src = mine;
+    void levels(sound).then((found) => {
+      if (address === mine) wave = found;
+    });
     try {
       await player.play();
+      if (address === mine) sounding = true;
     } catch {
       if (address === mine) unplayed(); // (not when it was stopped before it began)
     }
@@ -190,23 +221,36 @@
   }
 </script>
 
+{#snippet bars(shape: Wave, played: boolean)}
+  <svg class={[played && "played"]} style:animation-duration={played ? `${shape.seconds}s` : undefined} viewBox={`0 0 ${shape.bars.length * 5 - 2} 32`} width={shape.bars.length * 5 - 2} height="32" preserveAspectRatio="none">
+    {#each shape.bars as level, index (index)}
+      {@const tall = Math.max(2, level * 28)}
+      <rect x={index * 5} y={16 - tall / 2} width="3" height={tall} rx="1.5" />
+    {/each}
+  </svg>
+{/snippet}
+
+<p class="about">What you dictated, newest first. Where Hark got one wrong, say what you really said.</p>
+
 <audio bind:this={player} onended={stop} onerror={unplayed}></audio>
 
 <div class="line">
   <p class="count">{summary}</p>
-  <button disabled={sending} onclick={refresh}>Refresh</button>
+  <button class="quiet" disabled={sending} onclick={refresh}><Icon name="refresh" />Refresh</button>
 </div>
 {#if history}
   {#if switches.length}
     <fieldset disabled={sending}>
       <legend>What is kept</legend>
-      {#each switches as item (item.key)}
-        <Switch {item} where="history" {set} />
-      {/each}
+      <div class="switches">
+        {#each switches as item (item.key)}
+          <Switch {item} where="history" {set} />
+        {/each}
+      </div>
     </fieldset>
   {/if}
   {#if history.total === 0 && sound}<p class="about">These recordings have no entry here. They are in Hark’s folder, under “kept”.</p>{/if}
-  <p class="about">
+  <p class={["about", "keeping", history.kept && "on"]}>
     {#if !history.kept}
       History is off: new dictations are not being added.{history.total ? " What is listed here was kept before." : ""}
     {:else if history.audio_kept}
@@ -217,15 +261,29 @@
   </p>
 
   <ol class="list entries">
-    {#each rows as { entry, key } (key)}
+    {#each rows as { entry, key, stamp, day, basis, changed } (key)}
       {@const editing = drafts[entry.id] !== undefined}
-      <li>
-        <p class="when">{[entry.time, entry.app, entry.kind].filter(Boolean).join(" · ")}</p>
-        {#if entry.text}<p class="text">{entry.text}</p>{/if}
-        {#if entry.heard && entry.heard !== entry.text}<p class="heard">Heard: {entry.heard}</p>{/if}
-        {#if entry.correction}<p class="said"><strong>You said:</strong> {entry.correction}</p>{/if}
+      <li class={[entry.kind === "command" && "command", entry.has_audio && "sound", playing === entry.id && "playing"]} data-day={day}>
+        <p class="when">
+          {#each [["time", entry.time], ["app", entry.app], ["kind", entry.kind]].filter(([, text]) => text) as [what, text], index (what)}{#if index}<span class="dot">{" · "}</span>{/if}{#if what === "time" && stamp}<span class="time"><span class="date">{`${stamp[1]}-${stamp[2]}-${stamp[3]} `}</span>{stamp[4]}<span class="seconds">{stamp[5]}</span></span>{:else}<span class={what}>{text}</span>{/if}{/each}
+        </p>
+        {#if entry.text}<p class="text">{#if changed && entry.text === basis}{#each changed.was as piece, index (index)}{#if piece.changed}<del>{piece.text}</del>{:else}{piece.text}{/if}{/each}{:else}{entry.text}{/if}</p>{/if}
+        {#if entry.heard && entry.heard !== entry.text}
+          <p class="heard"><span class="tag">Heard:</span> {#if changed && entry.heard === basis}{#each changed.was as piece, index (index)}{#if piece.changed}<del>{piece.text}</del>{:else}{piece.text}{/if}{/each}{:else}{entry.heard}{/if}</p>
+        {/if}
+        {#if entry.correction}
+          <p class="said"><strong>You said:</strong> {#if changed}{#each changed.now as piece, index (index)}{#if piece.changed}<ins>{piece.text}</ins>{:else}{piece.text}{/if}{/each}{:else}{entry.correction}{/if}</p>
+        {/if}
+        {#if playing === entry.id}
+          <div class={["wave", sounding && "sounding"]} aria-hidden="true">
+            {#if wave}
+              {@render bars(wave, false)}
+              {@render bars(wave, true)}
+            {/if}
+          </div>
+        {/if}
         {#if editing}
-          <form class="pair" onsubmit={(event) => save(event, entry)}>
+          <form class="pair card" onsubmit={(event) => save(event, entry)}>
             <label for={`said-${key}`}>What you actually said</label>
             <textarea id={`said-${key}`} rows="3" bind:value={drafts[entry.id]} autocomplete="off" spellcheck="false"></textarea>
             {#if size(drafts[entry.id] ?? "") > limit}
@@ -239,27 +297,29 @@
         {/if}
         <div class="buttons">
           {#if entry.has_audio}
-            <button disabled={!connected && playing !== entry.id} aria-label={`${playing === entry.id ? "Stop" : "Play"} ${entry.time}`} onclick={() => play(entry)}
-              >{playing === entry.id ? "Stop" : "Play"}</button
+            <button class="player" disabled={!connected && playing !== entry.id} aria-label={`${playing === entry.id ? "Stop" : "Play"} ${entry.time}`} onclick={() => play(entry)}
+              ><Icon name={playing === entry.id ? "stop" : "play"} /><span class="unseen">{playing === entry.id ? "Stop" : "Play"}</span></button
             >
           {/if}
-          {#if !editing}
-            <button class="mark" aria-label={`${entry.correction ? "Edit" : "Wrong?"} ${entry.time}`} onclick={(event) => open(entry, event.currentTarget)}
-              >{entry.correction ? "Edit" : "Wrong?"}</button
-            >
-            {#if entry.correction}
-              <button disabled={sending} aria-label={`Not wrong after all ${entry.time}`} onclick={(event) => unmark(entry, event.currentTarget)}>Not wrong after all</button>
+          <span class="acts">
+            {#if !editing}
+              <button class="mark quiet" aria-label={`${entry.correction ? "Edit" : "Wrong?"} ${entry.time}`} onclick={(event) => open(entry, event.currentTarget)}
+                >{entry.correction ? "Edit" : "Wrong?"}</button
+              >
+              {#if entry.correction}
+                <button class="quiet" disabled={sending} aria-label={`Not wrong after all ${entry.time}`} onclick={(event) => unmark(entry, event.currentTarget)}>Not wrong after all</button>
+              {/if}
             {/if}
-          {/if}
-          <button disabled={sending} aria-label={`${asking === entry.id ? "Really delete?" : "Delete"} ${entry.time}`} onclick={(event) => erase(entry, event)}
-            >{asking === entry.id ? "Really delete?" : "Delete"}</button
-          >
+            <button class={["quiet", asking === entry.id ? "sure" : "danger"]} disabled={sending} aria-label={`${asking === entry.id ? "Really delete?" : "Delete"} ${entry.time}`} onclick={(event) => erase(entry, event)}
+              >{asking === entry.id ? "Really delete?" : "Delete"}</button
+            >
+          </span>
         </div>
       </li>
     {/each}
   </ol>
   {#if more}
-    <p><button disabled={sending} onclick={older}>Show more</button></p>
+    <p class="more"><button disabled={sending} onclick={older}>Show more</button></p>
   {:else if capped}
     <p class="about">The newest {history.entries.length} of {history.total} are shown. The older ones come into view as newer ones are deleted.</p>
   {/if}

@@ -3,6 +3,7 @@
   // with one form that adds a pair or changes one that is there: its text, or (after Edit) its phrase.
   import { tick } from "svelte";
   import type { Pair } from "./lib/api";
+  import Icon from "./Icon.svelte";
 
   type Props = {
     name: string; // "replacement" or "snippet": for ids and the empty list
@@ -65,7 +66,7 @@
 
 <p class="about">{about}</p>
 
-<form class="pair" onsubmit={submit}>
+<form class={["pair", "card", "two"]} onsubmit={submit}>
   <label for={`${name}-phrase`}>{first}</label>
   <input id={`${name}-phrase`} type="text" bind:value={phrase} bind:this={phraseField} maxlength={limits.phrase} required autocomplete="off" spellcheck="false" />
   <label for={`${name}-text`}>{second}</label>
@@ -84,15 +85,15 @@
 
 <p class="count">{pairs.length === 0 ? `No ${name}s yet.` : pairs.length === 1 ? `1 ${name}` : `${pairs.length} ${name}s`}</p>
 
-<ul class="list">
+<ul class={["list", "rows", !pairs.length && "none"]}>
   {#each pairs as pair (pair.phrase)}
-    <li>
+    <li class={[editing === pair.phrase && "open"]}>
       <div class="both">
         <span class="term">{pair.phrase}</span>
         <span class="text">{pair.text}</span>
       </div>
-      <button aria-label={`Edit ${pair.phrase}`} onclick={() => edit(pair)}>Edit</button>
-      <button disabled={sending} aria-label={`Remove ${pair.phrase}`} onclick={() => remove(pair.phrase)}>Remove</button>
+      <button class="round" aria-label={`Edit ${pair.phrase}`} onclick={() => edit(pair)}><Icon name="pencil" /><span class="unseen">Edit</span></button>
+      <button class="round" disabled={sending} aria-label={`Remove ${pair.phrase}`} onclick={() => remove(pair.phrase)}><Icon name="trash" /><span class="unseen">Remove</span></button>
     </li>
   {/each}
 </ul>
