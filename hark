@@ -1,0 +1,398 @@
+#!/bin/zsh
+# hark — control the Hark dictation script.
+#
+# macOS attributes Hark's microphone and Accessibility permissions to the app you start it
+# from, so start it from the terminal app you gave those permissions to (e.g. iTerm).
+
+emulate -L zsh
+setopt err_exit no_unset pipe_fail no_bg_nice   # (zsh would start the background job at low priority)
+
+export HARK_HOME="${0:A:h}"
+export PYTHONUTF8=1
+PYTHON="$HARK_HOME/.venv/bin/python"
+SCRIPT="$HARK_HOME/hark.py"
+STATE_DIR="$HOME/Library/Application Support/Hark"
+PIDFILE="$STATE_DIR/hark.pid"
+HOSTFILE="$STATE_DIR/hark.host"   # written by Hark itself: the app it runs under, or last ran under (hark.py: record_host)
+LOG="$HOME/Library/Logs/Hark/hark.log"
+CONFIG="$HOME/.config/hark/config.toml"
+
+# The launcher as the user can type it, for the messages that say what to type next: "hark" where that name on the
+# PATH leads to this file; otherwise "./hark" in Hark's own folder, and the full path anywhere else.
+HARK_ANYWHERE="${(q-):-$HARK_HOME/hark}"
+for folder in $path; do
+  [[ -f "$folder/hark" && -x "$folder/hark" ]] || continue
+  [[ "$folder/hark" -ef "$HARK_HOME/hark" ]] && HARK_ANYWHERE="hark"
+  break
+done
+HARK="$HARK_ANYWHERE"
+[[ "$HARK" != hark && "$PWD" -ef "$HARK_HOME" ]] && HARK="./hark"
+
+# Prints the pid of the running instance, or fails.
+running_pid() {
+  local pid
+  [[ -r "$PIDFILE" ]] || return 1
+  pid="$(<"$PIDFILE")"
+  [[ "$pid" == <-> ]] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  [[ "$(ps -o command= -p "$pid" 2>/dev/null)" == *"/hark.py run" ]] || return 1
+  print -r -- "$pid"
+}
+
+need_python() {
+  [[ -x "$PYTHON" ]] && return 0
+  print -u2 "Hark is not set up yet. Run: $HARK_HOME/hark setup"
+  exit 1
+}
+
+# One value from lines of the form key=value: Hark's record of its app, and what "hark.py host" prints.
+value() {
+  local line
+  for line in "${(@f)2}"; do
+    if [[ "$line" == "$1="* ]]; then print -r -- "${line#*=}"; return 0; fi
+  done
+  return 0
+}
+
+# "start" and "restart" keep Hark in the app that holds its permissions. macOS gives them to the app Hark is started
+# from, so the same command typed in another app's shell would quietly leave them behind and still report success;
+# and a shell that belongs to no app (an AI coding agent's inside a desktop app) has nothing to hold them at all.
+# $1 is the command that was typed. Returns when Hark would stay where it is; otherwise says what to do and exits.
+need_same_app() {
+  local record="" mine last last_name here here_name them="its microphone and Accessibility permissions" stop="" terminal=""
+  [[ -r "$HOSTFILE" ]] && record="$(<"$HOSTFILE")"
+  mine="$("$PYTHON" "$SCRIPT" host 2>/dev/null)" || return 0   # Python itself does not run: the start will show why
+  last="$(value app "$record")"; last_name="$(value name "$record")"
+  here="$(value app "$mine")"; here_name="$(value name "$mine")"
+  [[ -n "$here" && ( -z "$last" || "$last" == "$here" ) ]] && return 0
+  if running_pid >/dev/null; then stop="stop Hark (\"$HARK stop\" works from any shell) and "; fi
+  [[ "$last" == com.apple.Terminal ]] || terminal=", which then is the app that needs the permissions"
+  if [[ -n "$last" && -n "$stop" ]]; then
+    print -u2 -r -- "Hark is running under $last_name, the app that holds $them."
+  elif [[ -n "$last" ]]; then
+    print -u2 -r -- "Hark last ran under $last_name, the app that holds $them."
+  fi
+  if [[ -n "$here" ]]; then
+    print -u2 -r -- "Started from here it would run under $here_name instead, which needs both permissions of its own."
+  else
+    [[ -n "$last" ]] && them="them"
+    print -u2 -r -- "This shell belongs to no app (it is an AI coding agent's, or a background job's): started from here, Hark would have no app to hold $them."
+  fi
+  if [[ -n "$last" || -n "$stop" ]]; then
+    print -u2 -r -- "Type \"$HARK_ANYWHERE $1\" in ${last_name:-the app Hark was started from}. Or ${stop}double-click \"Start Hark.command\" in Finder: that starts Hark from Terminal$terminal."
+  else
+    print -u2 -r -- "Double-click \"Start Hark.command\" in Finder (that starts Hark from Terminal), or type \"$HARK_ANYWHERE $1\" in your own terminal app."
+  fi
+  print -u2 -r -- "Nothing was stopped or started. To $1 it from here all the same: $HARK $1 --here"
+  exit 1
+}
+
+usage() {
+  print -r -- "usage: $HARK <command>"
+  cat <<EOF
+
+  start       start Hark in the background (this terminal app gets the permission prompts)
+  stop        stop it
+  restart     stop, then start (needed after editing the config)
+              start and restart keep Hark in the app that holds its permissions: typed in another app's shell
+              they say where to type them and change nothing, unless --here is added
+  status      is it running? plus the last few log lines
+  autostart   on | off: start Hark whenever a shell opens in this terminal app
+  doctor      check permissions, models and settings without starting anything
+
+  settings    open the settings page in your browser: dictionary, replacements, snippets, switches, history
+  add         teach it a spelling:  $HARK add Siobhan kubectl "Claude Code"
+  dictionary  open the list of spellings
+  config      open the config file (created from the example if missing)
+  history     show the last dictations (kept only with  history = true):  $HARK history 50
+
+  selftest    speak a test sentence into a file and transcribe it (no microphone)
+  transcribe  transcribe an audio file:  $HARK transcribe recording.wav
+  polish      try the clean-up step on text:  $HARK polish "um so I think, no wait, I know"
+              or a command:  $HARK polish --command "make this formal" "hey can u send it"
+  setup       install everything; safe to run again.  --full | --light | --speech pick how much,
+              --dry-run lists every step and checks its source without changing anything
+  log         follow the log
+  run         run in the foreground (Ctrl-C to quit)
+EOF
+}
+
+cmd="${1:-help}"
+(( $# )) && shift
+
+case "$cmd" in
+  start)
+    need_python
+    quiet=0 here=0
+    [[ "${1:-}" == "--quiet" ]] && quiet=1   # for shell start-up files: no output, no waiting
+    [[ "${1:-}" == "--here" ]] && here=1     # go ahead although Hark's permissions are with another app
+    if pid=$(running_pid); then
+      (( quiet )) || print "Hark is already running (pid $pid)."
+      exit 0
+    fi
+    (( quiet || here )) || need_same_app start
+    mkdir -p "${LOG:h}" "$STATE_DIR"
+    # (Apple's stat by its full path: GNU's, first on some PATHs, reads these options differently.)
+    if [[ -f "$LOG" ]] && (( $(/usr/bin/stat -f %z "$LOG") > 2000000 )); then mv -f "$LOG" "$LOG.1"; fi
+    # Detached from this shell, but still attributed to this terminal app for permissions.
+    nohup "$PYTHON" "$SCRIPT" run >>"$LOG" 2>&1 </dev/null &!
+    child=$!
+    (( quiet )) && exit 0
+    for _ in {1..60}; do
+      if pid=$(running_pid); then
+        print "Hark is running (pid $pid). Hold the hotkey (fn unless you changed it) and speak."
+        under="this terminal app"   # by its name, as the Hark that has just started wrote it down
+        if [[ -r "$HOSTFILE" ]]; then
+          record="$(<"$HOSTFILE")"
+          if [[ "$(value pid "$record")" == "$pid" ]]; then under="$(value name "$record")"; fi
+        fi
+        print -r -- "If macOS asks, allow the microphone and enable Accessibility for ${under:-the program that macOS names}; '$HARK doctor' shows what is missing."
+        exit 0
+      fi
+      kill -0 "$child" 2>/dev/null || break   # it has exited already (a config error?): show the log now
+      sleep 0.25
+    done
+    print "Hark did not come up. Last log lines:"
+    tail -n 20 "$LOG" 2>/dev/null || true
+    exit 1
+    ;;
+
+  stop)
+    if pid=$(running_pid); then
+      kill "$pid"
+      for _ in {1..40}; do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+      done
+      if kill -0 "$pid" 2>/dev/null; then kill -9 "$pid"; fi
+      print "Hark stopped."
+    else
+      print "Hark is not running."
+    fi
+    rm -f "$STATE_DIR"/recording/*.wav(N)   # stopped mid-sentence: nothing spoken stays on disk
+    ;;
+
+  restart)
+    need_python
+    [[ "${1:-}" == "--here" ]] || need_same_app restart   # asked before the running Hark is stopped: a refusal leaves it running
+    "$0" stop
+    "$0" start --here
+    ;;
+
+  status)
+    if pid=$(running_pid); then
+      print "Hark is running (pid $pid)."
+    else
+      print -r -- "Hark is not running. Start it with: $HARK start"
+    fi
+    if [[ -f "$LOG" ]]; then
+      print -r -- "--- $LOG"
+      tail -n 8 "$LOG"
+    fi
+    ;;
+
+  run)
+    need_python
+    exec "$PYTHON" "$SCRIPT" run
+    ;;
+
+  doctor)
+    need_python
+    exec "$PYTHON" "$SCRIPT" doctor
+    ;;
+
+  transcribe)
+    need_python
+    if (( $# != 1 )); then
+      print -u2 -r -- "usage: $HARK transcribe FILE"
+      exit 2
+    fi
+    exec "$PYTHON" "$SCRIPT" transcribe "${1:A}"
+    ;;
+
+  selftest)
+    need_python
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    sentence="This is a quick test of local dictation on this Mac."
+    print "Speaking into a file (silently): $sentence"
+    # With a fixed English voice where this Mac has it. The system's own voice follows the system's language, and a
+    # German or a Japanese voice reads the sentence so that other words come back. (Where the voice is missing, say
+    # either fails or speaks with the system's voice by itself, depending on the macOS.)
+    say -v Samantha -o "$tmp/test.aiff" "$sentence" 2>/dev/null || say -o "$tmp/test.aiff" "$sentence"
+    # The timings go to the terminal as they come; the text is held back, so that the last line is the sentence.
+    text="$("$PYTHON" "$SCRIPT" transcribe "$tmp/test.aiff")"
+    print -r -- "Transcribed: $text"
+    ;;
+
+  setup)
+    # An Intel Mac and a macOS older than 14 are told so here, in install.py's words: install.py can say it only once
+    # a Python 3.12 to 3.14 is there, and nobody should install one to read that nothing can be installed.
+    if [[ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" != 1 ]]; then
+      print -u2 "✗ This Mac has an Intel processor. Hark needs Apple Silicon (M1 or later); there is nothing to install here."
+      exit 1
+    fi
+    macos="$(/usr/bin/sw_vers -productVersion 2>/dev/null)" || macos=""
+    if [[ "${macos%%.*}" == <-> ]] && (( ${macos%%.*} < 14 )); then
+      print -u2 "✗ macOS $macos is too old. Hark needs macOS 14 or later: update macOS, then run ./hark setup again."
+      exit 1
+    fi
+    # Everything is done by install.py, run by a Python 3.12 to 3.14: python.org's first (the build that
+    # Macs with a software allowlist usually permit), then whatever python3 is on the PATH.
+    base="${HARK_PYTHON:-}"
+    if [[ -z "$base" ]]; then
+      # newest python.org first; /usr/bin/python3 is left out (too old, and without the Command Line Tools it only opens a dialog)
+      for candidate in /Library/Frameworks/Python.framework/Versions/3.<->/bin/python3.<->(NnOn) ${^${(s.:.)PATH}}/python3{.14,.13,.12,}(N); do
+        [[ "$candidate" == /usr/bin/python3 ]] && continue
+        if "$candidate" -c 'import sys; sys.exit(not (3, 12) <= sys.version_info[:2] <= (3, 14))' 2>/dev/null; then base="$candidate"; break; fi
+      done
+    fi
+    if [[ -z "$base" ]]; then
+      print -u2 "No Python 3.12, 3.13 or 3.14 found. Install 3.14 from https://www.python.org/downloads/macos/ (a person has to do this: the installer asks for the Mac's password), then run ./hark setup again."
+      exit 1
+    fi
+    exec "$base" "$HARK_HOME/install.py" "$@"
+    ;;
+
+  config)
+    if [[ ! -f "$CONFIG" ]]; then
+      mkdir -p "${CONFIG:h}"
+      cp "$HARK_HOME/config.example.toml" "$CONFIG"
+      print "Created $CONFIG"
+    fi
+    open -t "$CONFIG"
+    print -r -- "Run '$HARK restart' after saving."
+    ;;
+
+  settings)
+    if pid=$(running_pid); then
+      kill -INFO "$pid"   # the running Hark opens its settings page, as its menu does; the page's address is never printed
+      print "The settings page is opening in your browser."
+    else
+      print -u2 -r -- "Hark is not running: '$HARK start' first, then '$HARK settings'."
+      exit 1
+    fi
+    ;;
+
+  add)
+    if (( $# == 0 )); then
+      print -u2 -r -- "usage: $HARK add WORD…   (quote an entry that has spaces: $HARK add \"Claude Code\")"
+      exit 2
+    fi
+    need_python
+    exec "$PYTHON" "$SCRIPT" add "$@"
+    ;;
+
+  dictionary)
+    need_python
+    exec "$PYTHON" "$SCRIPT" dictionary
+    ;;
+
+  history)
+    need_python
+    exec "$PYTHON" "$SCRIPT" history "$@"
+    ;;
+
+  polish)
+    need_python
+    if (( $# == 0 )); then
+      print -u2 -r -- "usage: $HARK polish TEXT…   or   $HARK polish --command INSTRUCTION [TEXT…]"
+      exit 2
+    fi
+    exec "$PYTHON" "$SCRIPT" polish "$@"
+    ;;
+
+  autostart)
+    # A marked block in the zsh start-up file. Hark has to be started by the terminal app that holds
+    # its permissions, so the block only fires in shells of the app this command was run from.
+    rc="${ZDOTDIR:-$HOME}/.zshrc"
+    first="# >>> hark autostart >>>"
+    last="# <<< hark autostart <<<"
+    remove_block() {   # exactly the three lines "on" wrote; everything else in the file stays byte for byte
+      [[ -f "$rc" ]] && grep -qxF -- "$first" "$rc" || return 1
+      local kept
+      kept="$(mktemp)"
+      # Byte by byte (LC_ALL=C): in a UTF-8 locale sed gives up at the first byte that is not UTF-8 and writes nothing.
+      # Called as a condition, so err_exit is off in here: every step that fails must leave the file alone.
+      if ! LC_ALL=C sed "/^$first\$/{\$!N;\$!N;/\\n$last\$/d;}" "$rc" > "$kept"; then
+        rm -f "$kept"; print -u2 -r -- "Could not read $rc: nothing was changed."; exit 1
+      fi
+      if cmp -s "$kept" "$rc"; then rm -f "$kept"; return 1; fi
+      if ! cat "$kept" > "$rc"; then   # written in place, so a symlinked dotfile stays a symlink
+        rm -f "$kept"; exit 1
+      fi
+      rm -f "$kept"
+    }
+    edited() {   # a first marker that is not followed by exactly one line and the last marker: not ours to rewrite
+      [[ -f "$rc" ]] && grep -qxF -- "$first" "$rc" || return 1
+      print -u2 -r -- "A Hark block that was changed by hand is still in $rc: remove it there${1:-}."
+    }
+    case "${1:-}" in
+      on)
+        app="${__CFBundleIdentifier:-}"
+        if [[ -z "$app" ]]; then
+          print -u2 "Run this in the terminal app that has Hark's permissions."
+          exit 1
+        fi
+        # Where Hark's own record names another app, the block would start Hark there without its permissions, or
+        # (the shell of an AI coding agent is never interactive) not at all, and still be reported as on.
+        record=""
+        [[ -r "$HOSTFILE" ]] && record="$(<"$HOSTFILE")"
+        holder="$(value app "$record")"
+        if [[ -n "$holder" && "$holder" != "$app" ]]; then
+          print -u2 -r -- "Hark's permissions are with $(value name "$record") ($holder), and this shell belongs to another app ($app): from here the block would start Hark in the wrong app, or never."
+          print -u2 -r -- "Type \"$HARK_ANYWHERE autostart on\" in $(value name "$record"). Nothing was changed."
+          exit 1
+        fi
+        # A shell that belongs to no app has the identifier of the app around it in its environment all the same.
+        # Its block would name that app, where Hark cannot hold its permissions (see need_same_app).
+        if [[ -x "$PYTHON" ]] && mine="$("$PYTHON" "$SCRIPT" host 2>/dev/null)" && [[ -z "$(value app "$mine")" ]]; then
+          print -u2 -r -- "This shell belongs to no app (it is an AI coding agent's, or a background job's): a Hark started from here would have no app to hold its permissions."
+          print -u2 -r -- "Type \"$HARK_ANYWHERE autostart on\" in the terminal app that Hark is started from. Nothing was changed."
+          exit 1
+        fi
+        remove_block || true
+        if edited ", then run this again"; then exit 1; fi   # adding another block would start Hark twice per shell
+        if [[ -s "$rc" && -n "$(tail -c 1 "$rc")" ]]; then print >> "$rc"; fi   # a last line without its newline
+        # The line is an "if": a shell of another app must not begin with a failed status, and a folder that is gone stays silent.
+        {
+          print -r -- "$first"
+          print -r -- "if [[ -o interactive && \"\${__CFBundleIdentifier:-}\" == \"$app\" && -x \"$HARK_HOME/hark\" ]]; then \"$HARK_HOME/hark\" start --quiet; fi"
+          print -r -- "$last"
+        } >> "$rc"
+        if [[ -n "${SHELL:-}" && "${SHELL:t}" != zsh ]]; then
+          print -r -- "The block is in $rc and is written for zsh, but your login shell is ${SHELL:t}, which does not read it."
+          print -r -- "Put a line that does the same into ${SHELL:t}'s own start-up file yourself: it has to run \"$HARK_HOME/hark\" start --quiet, and only in shells of this terminal app (where \$__CFBundleIdentifier is $app). Undo with: $HARK autostart off"
+        else
+          print -r -- "Hark now starts whenever a shell opens in this terminal app ($app). Undo with: $HARK autostart off"
+        fi
+        ;;
+      off)
+        if remove_block; then
+          print -r -- "Removed from $rc."
+          if edited; then exit 1; fi
+        elif edited; then
+          exit 1
+        else
+          print "Autostart was not on."
+        fi
+        ;;
+      *)
+        if [[ -f "$rc" ]] && grep -qxF -- "$first" "$rc"; then print -r -- "Autostart is on (see $rc)."; else print -r -- "Autostart is off. Turn it on with: $HARK autostart on"; fi
+        ;;
+    esac
+    ;;
+
+  log)
+    exec tail -n 40 -f "$LOG"
+    ;;
+
+  help|-h|--help)
+    usage
+    ;;
+
+  *)
+    usage >&2
+    exit 2
+    ;;
+esac

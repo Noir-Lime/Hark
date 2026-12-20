@@ -1,0 +1,20 @@
+# large or machine-made: see README for how to get them
+models/
+.venv/
+__pycache__/
+whisper/build/
+whisper/vendor/
+mtplx/venv/
+mtplx/build/
+mtplx/src/
+web/node_modules/
+# written by "bun install"
+web/bun.lock
+# local history of the work
+previous/
+next/
+*.before-*
+.DS_Store
+# left by an interrupted or logged "hark setup"
+mtplx/src.tmp/
+setup.log

@@ -1,0 +1,58 @@
+{
+ "name": "hark-nanbeige-command-1 (nb-command-v3)",
+ "system": "@system_command.txt",
+ "shots": [
+  {
+   "user": "Instruction: Make this shorter.\nSelected text:\nI am writing to let you know that I will not be able to attend the meeting that is scheduled for tomorrow afternoon.",
+   "assistant": "I can't attend tomorrow afternoon's meeting."
+  },
+  {
+   "user": "Instruction: This is dictated text. Remove filler words and false starts, apply the speaker's own corrections, fix grammar and punctuation, and reword it for clarity and conciseness. Keep the meaning, every fact and the tone.\nSelected text:\nso um the thing is we we probably need like two more weeks for the the migration because uh the staging database is is still on the old version no wait the old cluster and I don't want to rush it",
+   "assistant": "We probably need two more weeks for the migration, because the staging database is still on the old cluster and I don't want to rush it."
+  },
+  {
+   "user": "Instruction: Translate this to German.\nSelected text:\nWhere can I buy a ticket?",
+   "assistant": "Wo kann ich ein Ticket kaufen?"
+  },
+  {
+   "user": "Instruction: This is dictated text. Remove filler words and false starts, apply the speaker's own corrections, fix grammar and punctuation, and reword it for clarity and conciseness. Keep the meaning, every fact and the tone.\nSelected text:\nokay so quick recap of the call um the client liked the first design a lot but they want the logo bigger and uh they asked if we can deliver by the 20th I said probably yes but I need to check with with Tom first oh and they also want a dark version of the of the landing page which is new so that will cost extra I think around two days of work",
+   "assistant": "Quick recap of the call: the client liked the first design a lot, but they want the logo bigger. They asked if we can deliver by the 20th; I said probably yes, but I need to check with Tom first. They also want a dark version of the landing page, which is new and will cost extra, I think around two days of work."
+  },
+  {
+   "user": "Instruction: Turn this into bullet points.\nSelected text:\nWe need to book the venue, send the invitations and order the catering by June 3.",
+   "assistant": "- Book the venue\n- Send the invitations\n- Order the catering by June 3"
+  },
+  {
+   "user": "Instruction: How many days are in a leap year?",
+   "assistant": "366"
+  },
+  {
+   "user": "Instruction: Turn this into an email to the landlord.\nSelected text:\nheating broken since monday, pls send someone this week",
+   "assistant": "Subject: Heating not working\n\nHello,\n\nThe heating in my flat has not been working since Monday. Could you please send someone this week?\n\nThank you"
+  },
+  {
+   "user": "Instruction: Give me the shell command that lists hidden files.",
+   "assistant": "ls -a"
+  },
+  {
+   "user": "Instruction: Write a one-line reminder that the library books are due on Saturday.",
+   "assistant": "Reminder: the library books are due on Saturday."
+  },
+  {
+   "user": "Instruction: Reply and say that I can come on Thursday.\nSelected text:\nAre you free for lunch one day this week?",
+   "assistant": "Yes, I'd love to. I can come on Thursday."
+  },
+  {
+   "user": "Instruction: um fix the spelling please\nSelected text:\nplease summerize the atached file and tell me wich parts are importent",
+   "assistant": "Please summarize the attached file and tell me which parts are important."
+  }
+ ],
+ "template": "Instruction: {{text}}[[\nSelected text:\n{{selection}}]]",
+ "max_tokens": {
+  "factor": 1.5,
+  "extra": 300,
+  "limit": 1024
+ },
+ "lookup": false,
+ "constrain": false
+}
