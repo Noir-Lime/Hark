@@ -577,10 +577,11 @@ check("state: the token is a second secret", len(token) >= 40 and token not in a
 check("state: the limits", state.json["limits"] == {"term": 100, "phrase": 200, "text": 5000})
 choices = {choice["key"]: choice for choice in state.json["choices"]}
 check("state: the choices carry their titles, values and options from hark.py's own tables",
-      list(choices) == ["cleanup", "style"] and all(choice.keys() == {"key", "title", "value", "note", "options"} for choice in choices.values())
+      list(choices) == ["cleanup", "style", "insert"] and all(choice.keys() == {"key", "title", "value", "note", "options"} for choice in choices.values())
       and choices["cleanup"]["options"] == [{"value": level, "title": title} for level, title in hark.LEVELS.items()] and choices["cleanup"]["value"] == "light" and choices["cleanup"]["title"] == "Clean-up"
       and [option["value"] for option in choices["style"]["options"]] == ["auto", *hark.STYLES] and all(option.keys() == {"value", "title"} and option["title"] for option in choices["style"]["options"])
-      and choices["style"]["value"] == "auto", repr(choices))
+      and choices["style"]["value"] == "auto"
+      and choices["insert"]["options"] == [{"value": way, "title": title} for way, title in hark.INSERTS.items()] and choices["insert"]["value"] == "type", repr(choices))
 check("state: a choice's note says when it has no effect (here: no clean-up model)", "clean-up model is not loaded" in choices["cleanup"]["note"] and "clean-up model" in choices["style"]["note"])
 switches = {switch["key"]: switch for switch in state.json["switches"]}
 check("state: the switches carry their titles and hints, and are on or off as the config says",
@@ -647,6 +648,10 @@ level = post(address, "settings", {"key": "cleanup", "value": "medium"})
 check("settings: a choice is set — in the running app and in the config file", done(level, True) and level.json["said"] == "Clean-up is now Medium." and person.config.cleanup == "medium"
       and tomllib.loads(config_file.read_text())["cleanup"] == "medium" and {choice["key"]: choice["value"] for choice in level.json["state"]["choices"]}["cleanup"] == "medium", repr(level.body[:200]))
 check("settings: the same value again changes nothing", done(post(address, "settings", {"key": "cleanup", "value": "medium"}), False))
+way = post(address, "settings", {"key": "insert", "value": "paste"})
+check("settings: how the text goes in is a choice of the page", done(way, True) and way.json["said"] == "Insertion is now Paste." and person.config.insert == "paste"
+      and tomllib.loads(config_file.read_text())["insert"] == "paste", repr(way.body[:200]))
+post(address, "settings", {"key": "insert", "value": "type"})
 styled = post(address, "settings", {"key": "style", "value": "very casual"})
 check("settings: the style", done(styled, True) and styled.json["said"] == "Style is now Very casual." and person.config.style == "very casual" and tomllib.loads(config_file.read_text())["style"] == "very casual")
 kept = post(address, "settings", {"key": "history", "value": True})
@@ -660,7 +665,7 @@ check("settings: … and back", all(done(answer, True) for answer in back) and a
 none = post(address, "settings", {"key": "cleanup", "value": "none"})
 check("settings: with clean-up None, the style's note says that it has no effect", "None" in {choice["key"]: choice["note"] for choice in none.json["state"]["choices"]}["style"])
 person.polisher = object()
-check("settings: with a clean-up model and a clean-up level, no notes", [choice["note"] for choice in post(address, "settings", {"key": "cleanup", "value": "light"}).json["state"]["choices"]] == ["", ""])
+check("settings: with a clean-up model and a clean-up level, no notes", [choice["note"] for choice in post(address, "settings", {"key": "cleanup", "value": "light"}).json["state"]["choices"]][:2] == ["", ""])
 person.polisher = None
 loaded = hark.load_config()
 check("settings: the config file still loads, and holds what the page set", loaded.cleanup == "light" and loaded.style == "very casual" and loaded.history is True and loaded.snippets == person.config.snippets

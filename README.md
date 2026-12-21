@@ -21,11 +21,11 @@ fixed. Nothing leaves the Mac: speech recognition and the language model both ru
 
 | Do this | And |
 | --- | --- |
-| Hold `fn`, speak, release | what you said is pasted where you are typing, cleaned up |
+| Hold `fn`, speak, release | what you said is typed where the cursor is, cleaned up |
 | Double-tap `fn` | hands-free: keeps recording until you tap `fn` again |
 | Hold `fn`+`Control` with text selected, speak an instruction | the selection is rewritten ("make this shorter", "translate to Spanish") |
 | Hold `fn`+`Control` with nothing selected | your request is answered at the cursor |
-| Tap `fn` with `⇧` held | pastes the last transcript again (fn hotkey only; with another hotkey: Paste Last Transcript in the menu) |
+| Tap `fn` with `⇧` held | inserts the last transcript again (fn hotkey only; with another hotkey: Insert Last Transcript in the menu) |
 | Tap `fn` with `⌥` held | applies the first transform ("Polish") to the selection (fn hotkey only; otherwise Transform Selection in the menu) |
 | `Esc` while recording | cancels (a long recording is stopped and kept under Recent in the menu) |
 
@@ -130,7 +130,7 @@ To go to a smaller size later: `./hark stop`, `./hark setup --light`, and remove
   [Settings](#settings).
 - Hark watches the hotkey and never keeps it from other apps. Another dictation app on the same key (Wispr
   Flow, superwhisper, macOS's own Dictation when its shortcut is the 🌐 key) runs alongside Hark: both
-  record and both paste. Quit it, or give one of the two another key.
+  record and both insert their text. Quit it, or give one of the two another key.
 - The microphone opens the moment the hotkey goes down, and closes again within a moment if the press was
   only a tap or part of a shortcut (fn with an arrow key): macOS may show its orange microphone dot for
   that moment.
@@ -186,7 +186,7 @@ A script has no identity of its own, so macOS attributes Hark's permissions to t
 your terminal. Hark needs
 
 - **Microphone**, to hear you, and
-- **Accessibility**, to notice the fn key while another app is in front; to press ⌘V, ⌘C for a voice
+- **Accessibility**, to notice the fn key while another app is in front; to type the text; to press ⌘V, ⌘C for a voice
   command or the menu's Add Selection to Dictionary (where the app does not say what is selected) and
   Return for "press enter"; to hold back an Esc that cancels a dictation, so that it does not reach the
   app in front as well; and to read the text around the cursor, the selection and, in a browser, the host
@@ -203,8 +203,9 @@ keyboard, macOS hides keys from every app and Hark does nothing.
 
 - Audio is written to `~/Library/Application Support/Hark/recording/` (readable only by you) while you
   speak and deleted as soon as it has been transcribed — unless you ask for recordings to be kept, below.
-- The log (`~/Library/Logs/Hark/hark.log`) records timings, lengths and errors, not your words, unless you
-  set `log_transcripts = true`. An answer of the clean-up model that was set aside is logged with the kind
+- The log (`~/Library/Logs/Hark/hark.log`) records timings, lengths and errors, and for each text the app
+  it went into (in a browser, the website's name) and how — not your words, unless you set
+  `log_transcripts = true`. An answer of the clean-up model that was set aside is logged with the kind
   of reason only ("number"); with `log_transcripts = true` with the whole reason, which names the words or
   the number. An error that Hark did not foresee is logged with the message Python gives it. Dictations are
   kept only with `history = true`.
@@ -254,11 +255,14 @@ is explained); run `./hark restart` afterwards, in the app Hark was started from
     language = "en"            # "auto": Whisper alone listens and finds the language, about 0.5 s slower
     cleanup = "light"          # none | light | medium
     style = "auto"             # or neutral, casual, very casual, formal, code
+    insert = "type"            # or "paste": through the clipboard and ⌘V; or "keys" (see "How the text goes in")
     press_enter = false        # end a dictation with "press enter" to send it
     mute_while_recording = false
 
     [styles]                   # tone per app or, in a browser, per website
     "app.slack.com" = "formal"
+    [inserts]                  # type or paste, per app
+    "Slack" = "paste"
     [snippets]                 # say the cue, get the text
     "my calendar link" = "https://example.com/book-a-time"
     [replacements]             # "what it writes" = "what you want"
@@ -268,15 +272,70 @@ is explained); run `./hark restart` afterwards, in the app Hark was started from
 
 With `hotkey = "rightControl"` the key that is held with it for a command is Option, not Control.
 
-`./hark add Siobhan kubectl "Claude Code"` teaches spellings without editing the file. Pasting goes
-through the clipboard: your previous clipboard is put back a moment later, and the transcript is marked so
-that clipboard managers do not record it. A text that Hark leaves on the clipboard because it could not be
-pasted (nothing took it, or another app came to the front) is ordinary clipboard content and is not marked.
+`./hark add Siobhan kubectl "Claude Code"` teaches spellings without editing the file.
+
+### How the text goes in
+
+Hark types the text: key presses that carry the text itself, so the keyboard layout does not matter and the
+clipboard is not touched. A line break is typed as Shift+Return, which is a new line also where Return
+alone would send the message. `insert = "paste"` goes back to the clipboard and ⌘V for everything.
+
+Where typing would do harm, Hark pastes even with `insert = "type"`:
+
+- a text with line breaks in a terminal or a code editor (which has a terminal inside), where Return would
+  run the line, and in a web page or a one-line field, where Shift+Return can send, run or submit;
+- a text with a tab in it, and any text while the focus is on a button or a link — in a browser, on
+  anything but a text field: key presses there are shortcuts, a paste does nothing and Hark says so;
+- a dictation that ends with "press enter", unless the app says that a text field has the focus: Return
+  is only pressed after a text that has surely arrived, and only a paste tells Hark that it has;
+- while an input method (Pinyin, Kana, Hangul …) is the selected keyboard input source;
+- in terminals, code editors (VS Code, Cursor, Windsurf, Zed, JetBrains, Android Studio) and Word: a
+  program in a terminal takes a paste as text but key presses as commands, and these apps are known to
+  garble typed text.
+
+`[inserts]` decides for one app, by its name or bundle identifier, or for one website, by its name
+(`"example.com"` also stands for `app.example.com`). `"Slack" = "paste"` pastes everything there.
+`"iTerm2" = "type"` lifts the last of the five rules for that app; the first four hold everywhere.
+
+**A virtual machine or a remote desktop**, in a window of its own or in a browser tab, is a screen of
+another computer. It is told which key was pressed, not the text the key press carries, so typed text
+arrives as a row of the letter a or not at all; and a paste only gets through where that computer shares
+the clipboard. For those there is a third way, `"keys"`: Hark presses the real key of every character, with
+Shift as a key of its own, the way your hands would.
+
+    [inserts]
+    "vm.example.com" = "keys"      # the website that shows the other computer
+    "Windows App" = "keys"         # or the app that does
+
+Where `[inserts]` says `"keys"`, that is how every text goes in there, whatever has the focus: none of the
+rules above is applied, because the other computer's screen is no text field to macOS. So name the website
+or the app that shows the other computer, and nothing wider. What to know about it:
+
+- It can only press keys that your keyboard layout has, alone or with Shift. Curly quotes, dashes and
+  accented letters go as their plain spelling (`’` as `'`, `é` as `e`); an emoji or another script is left
+  out, and the log says how many characters were.
+- The other computer makes the characters from the keys, so its keyboard layout has to be the same as
+  this Mac's.
+- It is slower: a key every 8 ms, about 120 characters a second.
+- `insert = "keys"` uses it everywhere that Hark would otherwise type. The apps Hark knows to be windows
+  onto another computer (VMware, Parallels, UTM, VirtualBox, Windows App, Screen Sharing, Citrix, RealVNC,
+  TeamViewer, Amazon WorkSpaces, Jump Desktop) get a paste until `[inserts]` says `"keys"` for them.
+
+Which name to write: after a dictation, `./hark log` ends with a line such as `pasted into Google Chrome
+(AXGroup, vm.example.com)`: the app, what had the focus, and the website.
+
+Typed text is not acknowledged by anybody, so Hark cannot tell whether it arrived; it is under Recent in the
+menu either way.
+
+A paste goes through the clipboard: your previous clipboard is put back a moment later, and the transcript
+is marked so that clipboard managers do not record it. A text that Hark leaves on the clipboard because it
+could not be inserted (nothing took the paste, or another app came to the front) is ordinary clipboard
+content and is not marked.
 
 ## Settings page
 
 **Settings…** in the menu-bar menu, or `./hark settings` in a terminal, opens a page in your browser where you add and remove dictionary
-terms, replacements and snippets, pick the clean-up level and the style, flip the on/off settings, and
+terms, replacements and snippets, pick the clean-up level, the style and how the text goes in, flip the on/off settings, and
 look at the history and correct it. A change applies from the next dictation on, without a restart,
 and is written to the same files as before (`dictionary.txt`, `config.toml`): the rest of the config file,
 comments included, stays as it is. The other settings (hotkey, language, models) are still changed with
@@ -434,6 +493,7 @@ team dictionaries, whispering mode, and the cloud models' quality on long or tan
 | No Hark icon in the menu bar | the bar is full (behind the notch) or another tool hides the icon: quit or ⌘-drag other icons away. `./hark settings` opens the settings page and `./hark stop` quits without it |
 | Emoji picker / input switch on release | "Press 🌐 key to" → Do Nothing (setup step 4) |
 | "No speech heard" | wrong input device or muted microphone: System Settings → Sound → Input |
+| In one app the text arrives garbled, doubled, incomplete or as a row of the letter a | that app does not take typed text well: under `[inserts]` set `"its name" = "paste"` (`./hark config`), then restart Hark in its app — and tell me which app. A virtual machine or a remote desktop, also one in a browser tab: `"keys"` in place of `"paste"` ("How the text goes in") |
 | Text is copied but not pasted | Accessibility is off — Hark's icon in the menu bar is struck through (point at it: it says what is wrong) |
 | A password field ignores fn | macOS hides keys from every app while a password field is focused; that is intended |
 | A name is always misspelled | `./hark add NAME`, or map it under `[replacements]` |
@@ -449,7 +509,7 @@ team dictionaries, whispering mode, and the cloud models' quality on long or tan
     requirements.txt   the Python packages of Hark's environment (.venv), with their versions
     config.example.toml  every setting with its explanation; `./hark config` copies it to ~/.config/hark/config.toml
     AGENTS.md          the setup instructions for an AI coding agent (CLAUDE.md points to it)
-    hark.py            the app: hotkey, recording, HUD, menu, rules, paste
+    hark.py            the app: hotkey, recording, HUD, menu, rules, typing and paste
     settings_web.py    the settings page's server: who may reach it, and the JSON it speaks with the page
     settings_data.py   what the settings page reads and writes: dictionary, config tables, history, corrections, kept recordings
     web/               the settings page itself (Svelte, TypeScript); web/dist is the built page that is served

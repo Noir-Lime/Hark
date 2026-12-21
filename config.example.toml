@@ -55,7 +55,16 @@
 # website is in front, for the style. Off: a style set for a website does not apply to a dictation.
 #context = true
 
-# The text goes in through the clipboard and ⌘V. Afterwards, put back what was on the clipboard before.
+# How the text goes in. "type": as key presses that carry the text; the clipboard is left alone. "paste": through
+# the clipboard and ⌘V. With "type", a paste is still used where key presses would do harm: in terminals, code
+# editors and Word; for line breaks in a web page or a one-line field; for a text with a tab; while the focus is
+# on a button or a link, or in a browser on anything but a text field; before "press enter", unless a text field
+# is known to have the focus; while an input method is selected. "keys": like "type", but as presses of the real
+# key of every character, with Shift, as a remote desktop or a VM needs it; only the characters your keyboard has.
+# For one app or website, see [inserts] below.
+#insert = "type"
+
+# When a text goes in through the clipboard: afterwards, put back what was on the clipboard before.
 #restore_clipboard = true
 
 # Where the cursor's surroundings are unknown, end each dictation with a space.
@@ -93,6 +102,15 @@
 [styles]
 # "Notes" = "casual"
 # "app.slack.com" = "formal"
+
+# How the text goes in, per app (its name or bundle identifier) or per website (its name): "type", "keys" or
+# "paste". Wins over `insert` above and over the built-in choices (terminals, code editors and Word get a paste).
+# Line breaks for a terminal or a code editor are pasted even so: typed, Return would run the line. "keys" is for
+# a screen of another computer and applies to everything there, whatever has the focus.
+[inserts]
+# "iTerm2" = "type"
+# "Slack" = "paste"
+# "vm.example.com" = "keys"    # a VM or a remote desktop in a browser tab: every text there goes in key by key
 
 # Say the cue, get the text: alone as a whole dictation, or inside a sentence.
 [snippets]

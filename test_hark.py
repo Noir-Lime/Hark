@@ -243,7 +243,7 @@ example = (HERE / "config.example.toml").read_text()
 shown = {key: json.loads(value) for key, value in re.findall(r"^#(\w+) = (.+)$", example, re.MULTILINE)}
 check("config example: shows every setting with its default, and sets nothing but the two built-in transforms",
       shown == {key: value for key, value in hark.DEFAULTS.items() if not isinstance(value, dict)}
-      and tomllib.loads(example) == {"styles": {}, "snippets": {}, "replacements": {}, "transforms": hark.DEFAULTS["transforms"]}, repr(sorted(set(shown) ^ set(hark.DEFAULTS))))
+      and tomllib.loads(example) == {"styles": {}, "inserts": {}, "snippets": {}, "replacements": {}, "transforms": hark.DEFAULTS["transforms"]}, repr(sorted(set(shown) ^ set(hark.DEFAULTS))))
 real_home, hark.HOME = hark.HOME, HERE
 hark.save_setting("cleanup", "medium")
 check("save_setting: the first change starts from the commented example and un-comments that one line",
@@ -406,6 +406,128 @@ hark.NSPasteboard = real_pasteboard
 board.releaseGlobally()
 pressed.clear()
 hark.press = lambda code, flags: pressed.append(code)   # stays replaced: nothing in this test may post a key
+keys = []; hark.tap = lambda text: keys.append(text)    # likewise: what would be typed is collected here
+hark.hold_shift = lambda down: keys.append("⇧" if down else "⇧ up")
+
+# ------------------------------------------------------------------ typed insertion: what is typed for a text, where a paste stays the way in, the typing itself
+def units(text): return len(text.encode("utf-16-le")) // 2
+check("strokes: runs that one key press carries, in order, complete", "".join(hark.strokes(essay)) == essay and max(map(units, hark.strokes(essay))) == hark.CARRIED and hark.strokes("") == [])
+check("strokes: a line break is a stroke of its own, whichever way the line ends", hark.strokes("one\r\ntwo\rthree\n\nfour") == ["one", "\n", "two", "\n", "three", "\n", "\n", "four"])
+family, flag, accent = "👨\u200d👩\u200d👧\u200d👦", "🇩🇪", "e\u0301"
+check("strokes: an emoji with its joiners, a flag, a letter with its accent, a thumb with its skin tone are not cut apart",
+      all(hark.strokes("a" * 15 + whole + "b") == ["a" * 15, whole + "b"] for whole in (family, flag, accent, "👍🏽", "❤\ufe0f", "😀")) and hark.strokes(flag * 5) == [flag * 4, flag])
+check("strokes: what is longer than a key press carries is cut after all, never inside a character of two units",
+      "".join(hark.strokes("a" + "\u0301" * 40)) == "a" + "\u0301" * 40 and max(map(units, hark.strokes("a" + "\u0301" * 40))) <= hark.CARRIED and hark.strokes("😀" * 9) == ["😀" * 8, "😀"])
+odd = ["Flagge 🇩🇪\ufe0f und Text", "🇩🇪\U0001f3fd", "🇩🇪\u0301 x", "a\u200d\u0d4e😀 b", "🇩🇪🇫", "\u0301\u200d", "1\ufe0f\u20e3 2"]
+check("strokes: marks in odd places (a flag with a mark after it) change nothing: every character once, in order",
+      all("".join(hark.strokes("x" * pad + text + "y" * 20)) == "x" * pad + text + "y" * 20 and max(map(units, hark.strokes("x" * pad + text + "y" * 20))) <= hark.CARRIED
+          for text in odd for pad in range(17)))
+hindi = "नमस्ते यह एक लंबा हिंदी वाक्य है"
+check("strokes: a conjunct is one character too (macOS says where one ends)", all("".join(hark.strokes("x" * pad + hindi)) == "x" * pad + hindi for pad in range(17))
+      and hark.strokes("x" * 14 + "स्ते") == ["x" * 14, "स्ते"])
+def focus(where, kind): return SimpleNamespace(**vars(where), kind=kind)
+def field(where): return focus(where, "AXTextArea")
+web, shell, chat = at(app="Chrome", bundle="com.google.Chrome"), at(app="iTerm2", bundle="com.googlecode.iterm2"), at(app="Slack", bundle="com.tinyspeck.slackmacgap")
+def typed(text, where, insert="type", enter=False, **inserts): return hark.typed(text, where, SimpleNamespace(insert=insert, inserts=inserts), enter)
+check("typed: a text is typed, with or without line breaks — also where the app does not say what has the focus", typed("one line", at()) and typed("two\nlines", at())
+      and typed("one line", chat) and typed("one line", field(web)) and typed("one line", focus(at(), "AXTextField")) and typed("two\nlines", field(chat)))
+check("typed: insert = \"paste\" pastes everything; and with no app in front it is ⌘V as it always was", not typed("one line", at(), "paste") and not typed("one line", None, "paste") and not typed("one line", None))
+check("typed: line breaks are pasted where Return or Shift+Return mean something else: a web page, a one-line field",
+      not typed("two\nlines", field(web)) and not typed("two\r\nlines", field(web)) and not typed("two\nlines", focus(at(), "AXTextField")) and not typed("two\nlines", focus(at(), "AXComboBox")))
+check("typed: a tab is pasted — as a key it would move the focus", not typed("one\ttwo", at()) and not typed("one\ttwo", field(chat)))
+check("typed: with the focus on something that takes no text, a paste (which does nothing there) and not key presses (which are shortcuts)",
+      not typed("archive", focus(at(), "AXButton")) and not typed("archive", focus(web, "AXLink")) and not typed("archive", focus(chat, "AXStaticText")))
+check("typed: in a browser, typed only into what is known to be a text field — a page has shortcuts, and a paste always works there",
+      not typed("archive", focus(web, "AXWebArea")) and not typed("archive", focus(web, "AXGroup")) and not typed("archive", web)
+      and not typed("archive", focus(at(app="Firefox Nightly", bundle="org.mozilla.nightly"), "AXWebArea")) and not typed("archive", focus(at(app="Orion", bundle="com.kagi.kagimac"), "AXWebArea"))
+      and typed("hello", focus(chat, "AXWebArea")))  # (an app built on a browser reports a page for everything)
+check("typed: when Return is to follow, typed only into what is known to be a text field — Return is not pressed after a text that went nowhere",
+      typed("send it", field(at()), enter=True) and typed("send it", focus(at(), "AXTextField"), enter=True) and not typed("send it", at(), enter=True)
+      and not typed("send it", focus(chat, "AXWebArea"), enter=True) and not typed("send it", focus(at(), "AXWindow"), enter=True) and typed("send it", focus(at(), "AXWindow")))
+editor, ide = at(app="Code", bundle="com.microsoft.VSCode"), at(app="PyCharm", bundle="com.jetbrains.pycharm")
+word = at(app="Microsoft Word", bundle="com.microsoft.Word")
+check("typed: terminals, code editors and Word get a paste — their preview and beta builds too", not typed("one line", shell) and not typed("one line", editor) and not typed("one line", ide)
+      and not typed("one line", word) and not typed("one line", at(app="Zed Preview", bundle="dev.zed.Zed-Preview")) and not typed("one line", at(app="Warp", bundle="dev.warp.Warp-Preview"))
+      and not typed("one line", at(app="Code - Insiders", bundle="com.microsoft.VSCodeInsiders")) and not typed("one line", at(app="Android Studio", bundle="com.google.android.studio")))
+canary = at(app="Chrome Canary", bundle="com.google.Chrome.canary")
+check("typed: a browser's other builds are browsers too", typed("one line", field(canary)) and not typed("two\nlines", field(canary)) and not typed("archive", focus(canary, "AXWebArea"))
+      and not typed("two\nlines", field(at(app="Safari Technology Preview", bundle="com.apple.SafariTechnologyPreview"))))
+check("typed: [inserts] decides for one app, by its name or its bundle — but lines for a terminal, or an editor that has one inside, stay a paste",
+      typed("one line", shell, iTerm2="type") and typed("one line", editor, **{"com.microsoft.vscode": "type"}) and not typed("two\nlines", shell, iTerm2="type")
+      and not typed("two\nlines", editor, Code="type") and typed("two\nlines", word, **{"Microsoft Word": "type"})
+      and not typed("one line", chat, Slack="paste") and typed("one line", chat, "paste", slack="type") and not typed("one line", at(), "paste", Slack="type"))
+check("typed: \"type\" for one app does not lift the other rules", not typed("two\nlines", field(web), Chrome="type") and not typed("archive", focus(web, "AXWebArea"), Chrome="type")
+      and not typed("one\ttwo", chat, Slack="type") and not typed("two\nlines", focus(chat, "AXTextField"), Slack="type") and not typed("send it", chat, enter=True, Slack="type"))
+check("terminal: every build of a terminal is one", hark.terminal("dev.warp.Warp-Preview") and hark.terminal("com.googlecode.iterm2") and not hark.terminal("com.apple.Notes"))
+real_keyboard, hark.plain_keyboard = hark.plain_keyboard, lambda: True   # (the test must also pass while an input method is selected)
+said_layout = real_keyboard(); names = {}
+hark.objc.loadBundleVariables(hark.NSBundle.bundleWithPath_("/System/Library/Frameworks/Carbon.framework/Versions/A/Frameworks/HIToolbox.framework"), names, [("kTISPropertyInputSourceID", b"@")])
+selected = str(hark.SOURCES["TISGetInputSourceProperty"](hark.SOURCES["TISCopyCurrentKeyboardInputSource"](), names["kTISPropertyInputSourceID"]))
+check("plain_keyboard: a keyboard layout is selected, or an input method — as the selected input source's own name says", not hark.SOURCES.get("failed") and said_layout is (".keylayout." in selected), f"{said_layout} {selected}")
+hark.press = lambda code, flags: keys.append((code, flags))
+count = hark.NSPasteboard.generalPasteboard().changeCount()
+hark.type_out("Hello there, this is typed.\nSecond line 👍", lambda: True, lambda: keys.append("stopped"))
+check("type: the first key press goes out at once, and nothing else may go in meanwhile", keys == ["Hello there, thi"] and not hark.landed(), repr(keys))
+spin(0.3)
+check("type: the whole text in order, a line break as Shift+Return, the clipboard untouched",
+      keys == ["Hello there, thi", "s is typed.", (36, hark.SHIFT_RETURN), "Second line 👍"] and hark.landed() and hark.TYPING is None
+      and hark.NSPasteboard.generalPasteboard().changeCount() == count, repr(keys))
+keys.clear(); stamps = []; hark.tap = lambda text: stamps.append(time.monotonic())
+hark.type_out("x" * 160, lambda: True, lambda: None); spin(0.3)
+check("type: a beat between the key presses", len(stamps) == 10 and stamps[-1] - stamps[0] >= 9 * hark.BEAT * 0.8, repr([round(later - earlier, 3) for earlier, later in zip(stamps, stamps[1:])]))
+hark.tap = lambda text: keys.append(text); go = [True]
+hark.type_out("x" * 400, lambda: go[0], lambda: keys.append("stopped")); spin(0.04); go[0] = False; spin(0.15)
+check("type: told to stop, the rest stays untyped, the caller hears of it once, and the next insertion may go", keys[-1] == "stopped" and keys.count("stopped") == 1 and 2 <= len(keys) < 20 and hark.landed(), repr(keys))
+tried = []
+def broken(text): tried.append(text); raise OSError("no key")
+hark.tap = broken; said = []
+try: hark.type_out("x" * 100, lambda: True, lambda: said.append("stopped")); raised = False
+except OSError: raised = True
+ended = hark.TYPING is None and hark.landed(); spin(0.1); hark.tap = lambda text: keys.append(text)
+check("type: a key press that fails ends the typing there and then: no further key press, the caller hears of it once, the next insertion may go",
+      raised and ended and len(tried) == 1 and said == ["stopped"], f"{len(tried)} {said!r}")
+# key by key: real keys for a screen of another computer
+layout = {"h": (4, False), "H": (4, True), "i": (34, False), "!": (18, True), " ": (49, False), "'": (39, False), "e": (14, False), ".": (47, False)}
+up = hark.SHIFT_RETURN
+check("keys: a real key for every character, ⇧ down and up around the ones that need it",
+      hark.key_strokes("Hi! hi", layout) == [True, (4, up), False, (34, 0), True, (18, up), False, (49, 0), (4, 0), (34, 0)], repr(hark.key_strokes("Hi! hi", layout)))
+check("keys: what no key gives goes in plainer or not at all; a line break is Shift+Return; ⇧ is let go at the end; no layout, no keys",
+      hark.key_strokes("’é…👍\nH", layout) == [(39, 0), (14, 0), (47, 0), (47, 0), (47, 0), True, (36, up), (4, up), False] and hark.key_strokes("hi", {}) == [],
+      repr(hark.key_strokes("’é…👍\nH", layout)))
+real_keys = hark.key_map() if said_layout else {}
+check("keys: this Mac's keyboard layout tells the key of each character, some with ⇧ (skipped while an input method is selected)",
+      not said_layout or real_keys.get(" ") == (49, False) and len(real_keys) > 60 and any(shifted for _, shifted in real_keys.values()) and "\r" not in real_keys, repr(real_keys)[:200])
+keys.clear(); hark.press = lambda code, flags: keys.append((code, flags))
+hark.type_out("Hi", lambda: True, lambda: keys.append("stopped"), hark.key_strokes("Hi", layout)); spin(0.15)
+check("keys: typed out a press per beat, ⇧ as a key of its own", keys == ["⇧", (4, up), "⇧ up", (34, 0)] and hark.landed(), repr(keys))
+keys.clear(); go = [True]
+hark.type_out("H" * 300, lambda: go[0], lambda: keys.append("stopped"), hark.key_strokes("H" * 300, layout)); spin(0.04); go[0] = False; spin(0.15)
+check("keys: stopped while ⇧ is down → ⇧ is let go before anything else", keys[0] == "⇧" and keys[-2:] == ["⇧ up", "stopped"] and keys.count("⇧ up") == 1 and hark.landed(), repr(keys[-4:]))
+def way(text, where, insert="type", enter=False, **inserts): return hark.way_in(text, where, SimpleNamespace(insert=insert, inserts=inserts), enter)
+screen = SimpleNamespace(**{**vars(focus(web, "AXImage")), "site": "desk.vm.example.com"}); named = {"vm.example.com": "keys"}
+check("way in: the website that [inserts] names gets real keys whatever has the focus, with line breaks and before Return too; unnamed, a paste as before",
+      way("hello", screen) == "paste" and way("hello", screen, **named) == "keys" and way("two\nlines", screen, enter=True, **named) == "keys"
+      and way("hello", field(web), **named) == "type" and way("hello", focus(web, "AXWebArea"), **named) == "paste" and way("hello", None) == "paste")
+remote = at(app="Windows App", bundle="com.microsoft.rdc.macos")
+check("way in: \"keys\" for one app, or as the setting wherever Hark would type; an app's own choice wins; a remote desktop's app is pasted into until named",
+      way("hello", chat, Slack="keys") == "keys" and way("hello", chat, insert="keys") == "keys" and way("hello", focus(web, "AXWebArea"), insert="keys") == "paste"
+      and way("hello", chat, insert="keys", Slack="type") == "type" and way("hello", chat, insert="keys", Slack="paste") == "paste"
+      and way("hello", remote) == "paste" and way("hello", remote, **{"Windows App": "keys"}) == "keys"
+      and way("hello", SimpleNamespace(**{**vars(field(web)), "site": "app.example.com"}), **{"example.com": "paste"}) == "paste")
+keys.clear()
+kept = hark.CONFIG.read_text() if hark.CONFIG.exists() else None
+hark.CONFIG.write_text('insert = "glue"\n')
+try: hark.load_config(); wrong = False
+except ValueError as problem: wrong = "insert must be type or keys or paste" in str(problem)
+hark.CONFIG.write_text('insert = "paste"\n'); pasting = hark.load_config().insert == "paste"
+hark.CONFIG.write_text('[inserts]\nSlack = "glue"\n')
+try: hark.load_config(); wrong_app = False
+except ValueError as problem: wrong_app = "Slack" in str(problem)
+hark.CONFIG.write_text('insert = "paste"\n[inserts]\nSlack = "type"\n'); per_app = hark.load_config().inserts == {"Slack": "type"}
+hark.CONFIG.write_text(kept) if kept is not None else hark.CONFIG.unlink()
+check("config: text is typed unless insert = \"paste\"; [inserts] holds a choice per app; another value is refused",
+      wrong and pasting and wrong_app and per_app and hark.DEFAULTS["insert"] == "type" and hark.load_config().insert == "type")
+keys.clear(); hark.press = lambda code, flags: pressed.append(code)
 
 # ------------------------------------------------------------------ the real recorder thread, with a fake audio device
 class FakeDevice:
@@ -626,6 +748,7 @@ check("whisper: an ordinary sentence is transcribed once", rerun("We moved Grafa
 # ------------------------------------------------------------------ app wiring with stubs
 hark._dictionary = (None, ())
 config = hark.load_config(); config.sounds = False; config.mute_while_recording = True
+config.insert = "paste"   # what follows was written for pastes, which stay a setting; typed insertion through the whole app: 12m2
 config.snippets = {"my calendar link": "https://example.com/cal"}
 config.replacements = {"latest version": "newest version"}
 real_model = os.environ.get("HARK_TEST_REAL_MODEL") == "1"
@@ -641,8 +764,9 @@ real_secure, hark.secure_input = hark.secure_input, lambda: ""   # … and while
 hark.can_control = lambda: True
 hark.paste = lambda text, restore, missed=None, whole=None: delivered.append(text)
 hark.copy = lambda text: copied.append(text)
-hark.frontmost = lambda: SimpleNamespace(**vars(place["where"]))
+hark.frontmost = lambda: SimpleNamespace(**{**vars(place["where"]), "kind": ""})   # (as the real one answers: what has the focus is asked apart, focus_kind)
 hark.read_focus = lambda where: None  # the fake `where` already says everything
+hark.focus_kind = lambda pid: getattr(place["where"], "kind", "")
 hark.read_site = lambda where: None
 hark.copy_selection = lambda done: done(place["selection_by_copy"])
 held = {"fn": False}
@@ -1094,8 +1218,8 @@ spin(1.6)
 fake.pcm = wav_bytes("medium.wav"); delivered.clear(); fn(True); spin(0.4); fn(False); wait_idle()
 menu = NSMenu.alloc().init(); h.fill_menu(menu)
 items = {str(item.title()): item.tag() for item in menu.itemArray()}
-delivered.clear(); h.actions[items["Paste Last Transcript"]](); spin(0.3)
-check("menu: Paste Last Transcript", delivered == [h.recent[0].text], repr(delivered))
+delivered.clear(); h.actions[items["Insert Last Transcript"]](); spin(0.3)
+check("menu: Insert Last Transcript", delivered == [h.recent[0].text], repr(delivered))
 if not real_model:
     copied.clear(); h.actions[items["Copy Last As Heard"]]()
     check("menu: Copy Last As Heard gives the text from before the clean-up", copied == [expected] and h.recent[0].text != expected, repr(copied))
@@ -1232,6 +1356,58 @@ real_add, h.tally.add = h.tally.add, lambda *counts: open("/nonexistent/stats.js
 fn(True); spin(0.4); fn(False); wait_idle(); h.tally.add = real_add
 check("a counter that cannot be written does not cost the paste", len(delivered) == 1 and h.pending == 0, repr(delivered))
 
+# 12m2. insert = "type" (the default): the text goes in as key presses; a paste where that is the safer way in
+config.insert = "type"; place["where"] = at(); delivered.clear(); copied.clear(); keys.clear(); spin(1.6)
+hark.press = lambda code, flags: keys.append(code)
+landed("Typed, not pasted."); spin(0.3)
+check("type: a dictation is typed; nothing is pasted and nothing is put on the clipboard", "".join(keys) == "Typed, not pasted. " and not delivered and not copied and not h.outbox, f"{keys!r} {delivered!r} {copied!r}")
+place["where"] = field(at()); keys.clear(); h.insert("run the tests, all of them, and then tell me", enter=True); h.insert("next"); spin(0.5)
+check("type: Return follows the last key press of the typed text, and the next insertion waits for both", keys == hark.strokes("run the tests, all of them, and then tell me") + [36, "next"] and len(keys) == 5, repr(keys))
+place["where"] = at(); keys.clear(); delivered.clear(); h.insert("send this", enter=True); spin(0.5)
+check("type: Return is to follow and the app does not say that a text field has the focus → pasted, so that Return waits until the text is taken", delivered == ["send this"] and keys == [36], f"{keys!r} {delivered!r}")
+place["where"] = at(known=False, app="iTerm2", bundle="com.googlecode.iterm2"); keys.clear(); delivered.clear()
+landed("one line for the shell"); spin(0.5)
+check("type: a terminal gets a paste all the same", delivered == ["one line for the shell "] and not keys, f"{keys!r} {delivered!r}")
+config.inserts = {"iTerm2": "type"}; delivered.clear(); landed(essay); spin(2.5)
+check("type: … unless [inserts] says to type there: then a long line is typed whole", "".join(keys) == essay + " " and not delivered, f"{len(keys)} {delivered!r}")
+keys.clear(); landed("first line\nsecond line"); spin(0.5); config.inserts = {}
+check("type: … and lines for a terminal are still pasted, where Return would run the first", delivered == ["first line\nsecond line "] and not keys, f"{keys!r} {delivered!r}")
+place["where"] = at(); delivered.clear(); hark.plain_keyboard = lambda: False
+landed("With an input method."); spin(0.5); hark.plain_keyboard = lambda: True
+check("type: while an input method is selected the text is pasted", delivered == ["With an input method. "] and not keys, f"{keys!r} {delivered!r}")
+place["where"] = focus(at(app="Chrome", bundle="com.google.Chrome"), "AXWebArea"); delivered.clear()
+landed("Nothing has the focus."); spin(0.5)
+check("type: no text field has the focus in the browser → a paste, which does nothing there, in place of key presses", delivered == ["Nothing has the focus. "] and not keys, f"{keys!r} {delivered!r}")
+place["where"] = field(at()); delivered.clear(); keys.clear(); copied.clear()
+h.insert("y" * 4000, enter=True); spin(0.05); sent = len(keys); place["where"] = elsewhere; spin(0.4)
+check("type: another app comes to the front half-way → the rest and the Return do not follow; the whole text waits on the clipboard",
+      0 < sent < 250 and len(keys) - sent <= 1 and 36 not in keys and copied == ["y" * 4000] and not h.outbox and h.note[0].startswith("Stopped part-way"), f"{sent} {len(keys)} {len(copied)} {h.note!r}")
+place["where"] = field(at()); keys.clear(); copied.clear(); spin(1.6)
+h.insert("z" * 4000, enter=True); spin(0.05); hark.locked = lambda: True; spin(0.3); hark.locked = lambda: False
+check("type: the screen locks half-way → typing stops, Return is not pressed, nothing goes to the clipboard", 0 < len(keys) < 250 and 36 not in keys and not copied and not h.outbox and hark.landed(), f"{len(keys)} {copied!r}")
+place["where"] = focus(at(app="Chrome", bundle="com.google.Chrome"), "AXWebArea"); keys.clear(); delivered.clear(); copied.clear(); spin(1.6)
+h.insert("archive everything"); spin(0.5)
+check("type: what has the focus is asked as the text goes in — also for Insert Last Transcript, which knows nothing of the place", delivered == ["archive everything"] and not keys, f"{keys!r} {delivered!r}")
+place["where"] = at(); delivered.clear(); real_landed, hark.landed = hark.landed, lambda: False   # an earlier insertion is still out
+h.insert("ls\nrm -rf x"); spin(0.1); waited = not keys and not delivered
+place["where"] = at(known=False, app="iTerm2", bundle="com.googlecode.iterm2"); hark.landed = real_landed; spin(0.5)
+check("type: typed or pasted is decided as the text goes in — it waited, a terminal came to the front meanwhile: pasted there, not typed",
+      waited and delivered == ["ls\nrm -rf x"] and not keys, f"{waited} {keys!r} {delivered!r}")
+vm_page = SimpleNamespace(**{**vars(focus(at(app="Chrome", bundle="com.google.Chrome"), "AXImage")), "site": "desk.vm.example.com"})
+hark.read_site = lambda where: setattr(where, "site", getattr(place["where"], "site", "")); hark.key_map = lambda: layout
+place["where"] = vm_page; config.inserts = {"vm.example.com": "keys"}; keys.clear(); delivered.clear(); spin(1.6)
+h.insert("Hi", enter=True); spin(0.5)
+check("keys: the website that [inserts] names as another computer's screen gets real key presses, then Return; nothing is pasted",
+      keys == ["⇧", 4, "⇧ up", 34, 36] and not delivered and not copied, f"{keys!r} {delivered!r}")
+place["where"] = focus(at(app="Chrome", bundle="com.google.Chrome"), "AXImage"); keys.clear(); h.insert("Hi"); spin(0.5)
+check("keys: … and another page in that browser gets a paste as before", delivered == ["Hi"] and not keys, f"{keys!r} {delivered!r}")
+config.inserts = {}; hark.read_site = lambda where: None
+place["where"] = at(); delivered.clear()
+config.insert = "paste"; keys.clear(); delivered.clear(); landed("Pasted again."); spin(0.5)
+check("type: with insert = \"paste\" everything is pasted as before", delivered == ["Pasted again. "] and not keys, f"{keys!r} {delivered!r}")
+hark.press = lambda code, flags: pressed.append(code); delivered.clear(); pressed.clear(); spin(1.6)
+for _ in range(7): h.recent.popleft()   # (the seven texts above)
+
 # 12n. Esc during a dictation is withheld from the app in front — the tap's callback, with key events that are never posted
 Q = hark.Quartz; switched = []; real_enable = Q.CGEventTapEnable
 Q.CGEventTapEnable = lambda tap, on: switched.append(bool(on))
@@ -1277,7 +1453,7 @@ with contextlib.redirect_stdout(io.StringIO()) as said:
     fn(True); spin(0.4); fn(False); wait_idle(); spin(0.2)
 hark.paste = real_paste; h.outbox.clear()
 check("a delivery that fails is logged and said, and leaves neither the “working” pill nor the tap on",
-      "internal error" in said.getvalue() and h.pending == 0 and h.state == "idle" and h.note and h.note[0].startswith("Not pasted") and switched[-1] is False, repr((h.note, switched[-1])))
+      "internal error" in said.getvalue() and h.pending == 0 and h.state == "idle" and h.note and h.note[0].startswith("Not inserted") and switched[-1] is False, repr((h.note, switched[-1])))
 h.note = None; h.refresh()
 real_patience, hark.Hark.PATIENCE = hark.Hark.PATIENCE, 0.3
 h.pending += 1; h.take(False); h.tap_esc(); on = switched[-1]; switched.clear(); spin(0.6)   # a dictation that stays in the works
@@ -1347,7 +1523,7 @@ kept_paste, hark.paste = hark.paste, failing
 with contextlib.redirect_stdout(io.StringIO()): h.insert("lost ", enter=True); spin(0.2)
 failed_note = h.note[0]; hark.paste = kept_paste; h.insert("next "); spin(0.2)
 check("insert: a paste that fails takes its Return with it and says so; the next insertion is not preceded by a stale Return",
-      delivered == ["next "] and 36 not in pressed and not h.outbox and h.pumping is None and failed_note.startswith("Not pasted"), f"{delivered!r} {pressed!r} {failed_note!r}")
+      delivered == ["next "] and 36 not in pressed and not h.outbox and h.pumping is None and failed_note.startswith("Not inserted"), f"{delivered!r} {pressed!r} {failed_note!r}")
 kept_landed, hark.landed = hark.landed, lambda: False; copied.clear()               # a ⌘C or ⌘V of ours is out
 h.keep("ANSWER", "The app changed — the answer is on the clipboard"); spin(0.2); early = list(copied); hark.landed = kept_landed; spin(0.2)
 check("keep: a text meant for the clipboard waits while a ⌘C or ⌘V of ours is out", not early and copied == ["ANSWER"] and h.note[0].startswith("The app changed"), f"{early!r} {copied!r} {h.note!r}")
@@ -1477,7 +1653,7 @@ def examine(host, pid=None, record=""):
 def left(app, accessibility="yes", sound="allowed", pid=4242):
     return f"pid={pid}\napp={app.bundle if app else ''}\nname={app.name if app else ''}\naccessibility={accessibility}\nmicrophone={sound}\n"
 own = "  Permissions belong to the app this was started from: Example Terminal (com.example.terminal)"
-fine = ["✓ Accessibility (watch the hotkey, paste, read the cursor's surroundings): enabled", "✓ Microphone: allowed"]
+fine = ["✓ Accessibility (watch the hotkey, type or paste, read the cursor's surroundings): enabled", "✓ Microphone: allowed"]
 theirs = "  Hark is running under Example Terminal (com.example.terminal): the permissions are that app's, and the next two lines say what the running Hark found"
 check("doctor, in the app Hark runs under, or with no Hark running: as before, the answers are this process's own (the record is not asked)",
       examine(terminal, 4242, left(terminal, "no", "denied")) == (0, [own, *fine], "All good.") and examine(terminal) == (0, [own, *fine], "All good.")
@@ -1492,13 +1668,13 @@ hark.can_control, hark.microphone = lambda: False, lambda: "denied"   # from her
 check("doctor, in another app's shell or in a shell of no app, while Hark runs: the second line names Hark's app, and the two lines are what the running Hark recorded — All good from anywhere",
       examine(editor, 4242, left(terminal)) == (0, [theirs, *fine], "All good.") and examine(None, 4242, left(terminal)) == (0, [theirs, *fine], "All good."), repr(examine(None, 4242, left(terminal))))
 check("... and what is missing is to be fixed for Hark's app, not for the doctor's", examine(None, 4242, left(terminal, "no", "ask")) == (1, [theirs,
-      "✗ Accessibility (watch the hotkey, paste, read the cursor's surroundings): not enabled", "    → System Settings → Privacy & Security → Accessibility → enable Example Terminal",
+      "✗ Accessibility (watch the hotkey, type or paste, read the cursor's surroundings): not enabled", "    → System Settings → Privacy & Security → Accessibility → enable Example Terminal",
       "✗ Microphone: not answered yet — macOS is asking for it", "    → click Allow in the window where macOS asks whether Example Terminal may use the microphone (Hark asks again at the next dictation)"], "2 things to fix.")
       and examine(editor, 4242, left(terminal, "yes", "denied"))[1][2:] == ["✗ Microphone: denied", "    → System Settings → Privacy & Security → Microphone → enable Example Terminal"], repr(examine(None, 4242, left(terminal, "no", "ask"))))
 proper = "double-click “Start Hark.command” in Finder (that starts Hark from Terminal), or type ./hark start in your own terminal app"
 check("doctor, a Hark that runs under no app: said so, with the way to an app", examine(editor, 4242, left(None, "no", "ask")) == (1, [
       "  Hark is running, but under no app: it was started from a shell that belongs to none (an AI coding agent's, for one). The next two lines say what the running Hark found",
-      "✗ Accessibility (watch the hotkey, paste, read the cursor's surroundings): not enabled", f"    → stop Hark (./hark stop), then {proper}",
+      "✗ Accessibility (watch the hotkey, type or paste, read the cursor's surroundings): not enabled", f"    → stop Hark (./hark stop), then {proper}",
       "✗ Microphone: not answered yet — macOS is asking for it", f"    → stop Hark (./hark stop), then {proper}"], "2 things to fix."), repr(examine(editor, 4242, left(None, "no", "ask"))))
 check("doctor, no Hark running and a shell of no app: one thing to fix, the shell; the two permission lines are not reported as if for a terminal app",
       examine(None) == examine(None, None, left(terminal)) == (1, ["✗ Permissions: this shell belongs to no app (it is an AI coding agent's, or a background job's), so a Hark started from here has no app that can hold "

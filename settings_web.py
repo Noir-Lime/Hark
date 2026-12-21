@@ -63,7 +63,7 @@ NOT_BUILT = ("Hark's settings page has not been built. In the Hark folder, run\n
              "and then choose Settings… in Hark's menu again.\n")
 
 # The settings the page offers: those that hark.py reads anew for every dictation, so none needs a restart.
-CHOICES = {"cleanup": "Clean-up", "style": "Style"}  # one of several values; the values come from hark.py's LEVELS and STYLES
+CHOICES = {"cleanup": "Clean-up", "style": "Style", "insert": "Insertion"}  # one of several values; the values come from hark.py's LEVELS, STYLES and INSERTS
 STYLE_TITLES = {
     "auto": "By app — chat apps casual, mail formal, terminals and editors literal",
     "neutral": "Neutral — capitals and punctuation as spoken",
@@ -80,7 +80,7 @@ SWITCHES = {                                          # on or off: key → (titl
     "context": ("Look at the text around the cursor", "Spacing, capitals and the final full stop fit what is already there; in a browser, Hark also reads which "
                                                       "website is in front, for the style."),
     "trailing_space": ("End with a space", "Where the cursor's surroundings are unknown, each dictation ends with a space."),
-    "restore_clipboard": ("Put the clipboard back", "The text goes in through the clipboard; afterwards, what was on it before is there again."),
+    "restore_clipboard": ("Put the clipboard back", "When a text goes in through the clipboard, what was on it before is there again afterwards."),
     "history": ("Keep history", "What you dictate is kept in a file only you can read, and shown on this page."),
     "keep_audio": ("Keep recordings", "Needs Keep history. The sound of each dictation is kept too, in files only you can read (in Hark's folder in "
                                       "Application Support, under “kept”): under History you can play it and say what you really said."),
@@ -134,7 +134,8 @@ class App:
     def options(self):
         """The values each choice can take, with their titles."""
         return {"cleanup": dict(self.module.LEVELS),
-                "style": {style: STYLE_TITLES.get(style, style.capitalize()) for style in ("auto", *self.module.STYLES)}}
+                "style": {style: STYLE_TITLES.get(style, style.capitalize()) for style in ("auto", *self.module.STYLES)},
+                "insert": dict(self.module.INSERTS)}
 
     def notes(self):
         """For each choice, when it has no effect at the moment — or nothing."""
@@ -144,7 +145,13 @@ class App:
             style = "The clean-up model is not loaded: without it, only Casual and Very casual change anything."
         if self.hark.config.cleanup == "none":
             style = "Clean-up is set to None, so the text goes in as heard, whatever the style."
-        return {"cleanup": cleanup, "style": style}
+        way = self.hark.config.insert
+        insert = ("" if way == "paste" else
+                  ("Key by key is for a remote desktop or a VM, and better set for that one app or website: [inserts] in the config file. "
+                   "Curly quotes and accents go in plain, an emoji not at all. " if way == "keys" else "") +
+                  "Where typing would do harm, the text is pasted all the same: in terminals, code editors and Word, for line breaks in a web page, and "
+                  "in a browser while no text field has the focus. The README lists every case.")
+        return {"cleanup": cleanup, "style": style, "insert": insert}
 
     def state(self):
         """All that the page shows, copied: the server's thread works with it after this has returned."""

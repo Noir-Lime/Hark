@@ -33,6 +33,7 @@ import threading
 import time
 import tomllib
 import traceback
+import unicodedata
 from array import array
 from collections import deque
 from pathlib import Path
@@ -54,7 +55,7 @@ from AppKit import (
     NSWindingRuleEvenOdd, NSWorkspace, NSWorkspaceDidTerminateApplicationNotification,
 )
 from Foundation import (
-    NSActivityUserInitiatedAllowingIdleSystemSleep, NSData,
+    NSActivityUserInitiatedAllowingIdleSystemSleep, NSBundle, NSData,
     NSDistributedNotificationCenter, NSObject, NSProcessInfo, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer, NSURL,
     NSUserDefaults,
 )
@@ -138,6 +139,7 @@ DEFAULTS = {
     "cleanup_model": "auto",        # folder holding that model; auto = Qwen 4 if installed, else the small one; "" = never load it
     "style": "auto",                # auto (by app) | neutral | casual | formal | code
     "context": True,                # look at the text around the cursor for spacing, casing and the final full stop; in a browser, at which website is in front (for the style)
+    "insert": "type",               # type (key presses that carry the text; the clipboard is left alone) | paste (clipboard + ⌘V)
     "restore_clipboard": True,      # put your previous clipboard back after pasting
     "trailing_space": True,         # where the cursor's surroundings are unknown, end with a space
     "hands_free": True,             # double-tap the hotkey to record without holding
@@ -149,6 +151,7 @@ DEFAULTS = {
     "keep_audio_mb": 1000,          # the most room for kept recordings without a correction; beyond it the oldest go
     "log_transcripts": False,       # off: the log records timings only, never what you said
     "styles": {},                   # "App name" = "casual" — overrides the built-in choices
+    "inserts": {},                  # "App name" or "website.com" = "type", "keys" or "paste" — overrides `insert` there
     "snippets": {},                 # "what you say" = "what gets inserted"
     "replacements": {},             # "what it writes" = "what you want"
     "transforms": {                 # menu → Transform Selection: a stored instruction, no speaking
@@ -157,6 +160,9 @@ DEFAULTS = {
     },
 }
 STYLES = ("neutral", "casual", "very casual", "formal", "code")
+INSERTS = {"type": "Type — as key presses; the clipboard is left alone",
+           "keys": "Key by key — a real key for every character, as a remote desktop or a VM needs it; plain characters only",
+           "paste": "Paste — through the clipboard and ⌘V"}
 LEVELS = {"none": "None — exactly as heard", "light": "Light — fillers, corrections, grammar, lists", "medium": "Medium — also reworded for clarity"}
 LANGUAGES = frozenset(  # what Whisper accepts as `language`: the codes and the names in whisper.cpp's table
     "en zh de es ru ko fr ja pt tr pl ca nl ar sv it id hi fi vi he uk el ms cs ro da hu ta no th ur hr bg lt la mi ml cy sk te fa lv bn sr az "
@@ -194,10 +200,11 @@ APP_STYLES = {
     "com.todesktop.230313mzl4w4u92": "code",  # Cursor
 }
 # Terminals expose their whole screen as "the text field"; what precedes the cursor there is not prose.
-TERMINALS = ("com.googlecode.iterm2", "com.apple.Terminal", "com.mitchellh.ghostty", "dev.warp.Warp-Stable",
+TERMINALS = ("com.googlecode.iterm2", "com.apple.Terminal", "com.mitchellh.ghostty", "dev.warp.Warp",  # (each also the beginning of its other builds' names)
              "net.kovidgoyal.kitty", "com.github.wez.wezterm", "org.alacritty")
 # In a browser the page decides the tone, not the browser: its host name (or a domain above it) → style.
-BROWSERS = ("com.apple.Safari", "com.google.Chrome", "company.thebrowser.Browser", "company.thebrowser.dia", "com.brave.Browser",
+BROWSERS = ("com.apple.Safari", "com.google.Chrome", "company.thebrowser.Browser", "company.thebrowser.dia", "com.brave.Browser", "org.mozilla.nightly",
+            "org.chromium.Chromium", "com.kagi.kagimac", "com.duckduckgo.macos.browser", "app.zen-browser.zen",
             "com.microsoft.edgemac", "org.mozilla.firefox", "com.operasoftware.Opera", "com.vivaldi.Vivaldi")
 SITE_STYLES = {
     "app.slack.com": "casual", "web.whatsapp.com": "casual", "discord.com": "casual", "web.telegram.org": "casual",
@@ -225,7 +232,7 @@ def load_config():
         raise ValueError(f"unknown hotkey “{values['hotkey']}” (use fn, rightOption, rightCommand, rightControl or rightShift)")
     if values["style"] not in ("auto", *STYLES):
         raise ValueError("style must be auto, " + ", ".join(STYLES))
-    for table in ("styles", "snippets", "replacements", "transforms"):
+    for table in ("styles", "inserts", "snippets", "replacements", "transforms"):
         for name, entry in values[table].items():
             if isinstance(entry, dict):  # com.apple.Notes = "casual" is read as a table inside a table
                 raise ValueError(f"[{table}]: put the name that begins with “{name}.” in quotes")
@@ -238,6 +245,11 @@ def load_config():
             raise ValueError(f"styles: “{app}” must be one of " + ", ".join(STYLES))
     if values["cleanup"] not in LEVELS:
         raise ValueError("cleanup must be " + ", ".join(LEVELS))
+    if values["insert"] not in INSERTS:
+        raise ValueError("insert must be " + " or ".join(INSERTS))
+    for app, way in values["inserts"].items():
+        if way not in INSERTS:
+            raise ValueError(f"inserts: “{app}” must be " + " or ".join(INSERTS))
     if values["keep_audio_mb"] < 1:
         raise ValueError("keep_audio_mb must be 1 or more (megabytes)")
     if values["engine"] not in ("auto", "parakeet", "whisper"):
@@ -473,7 +485,7 @@ def frontmost():
     if app is None:
         return None
     return SimpleNamespace(app=str(app.localizedName() or ""), bundle=str(app.bundleIdentifier() or ""),
-                           pid=app.processIdentifier(), role="", before="", after="", selection="", known=False, site="")
+                           pid=app.processIdentifier(), role="", kind="", before="", after="", selection="", known=False, site="")
 
 
 def read_focus(where, limit=200):
@@ -496,7 +508,8 @@ def read_focus(where, limit=200):
         error, value = AX.AXUIElementCopyParameterizedAttributeValue(focused, "AXStringForRange", span, None)
         return str(value) if not error and isinstance(value, str) else None
 
-    where.role = str(attribute("AXSubrole") or attribute("AXRole") or "")
+    where.kind = str(attribute("AXRole") or "")
+    where.role = str(attribute("AXSubrole") or where.kind)
     if where.role == "AXSecureTextField":
         return
     selection = attribute("AXSelectedText")
@@ -512,7 +525,21 @@ def read_focus(where, limit=200):
     before = text(max(0, location - limit), min(limit, location))
     if before is not None:
         where.before, where.after = before, text(location + length, 20) or ""
-        where.known = where.bundle not in TERMINALS
+        where.known = not terminal(where.bundle)
+
+
+def focus_kind(pid):
+    """What Accessibility calls the thing that has the focus in that app (AXTextArea, AXButton,
+    AXWebArea …), or "" where the app does not say. Asked on the main thread as a text is about to
+    go in, when it decides between typing and pasting: an app that hangs costs half a second."""
+    element = AX.AXUIElementCreateApplication(pid)
+    AX.AXUIElementSetMessagingTimeout(element, 0.25)
+    error, focused = AX.AXUIElementCopyAttributeValue(element, "AXFocusedUIElement", None)
+    if error or focused is None:
+        return ""
+    AX.AXUIElementSetMessagingTimeout(focused, 0.25)
+    error, role = AX.AXUIElementCopyAttributeValue(focused, "AXRole", None)
+    return "" if error else str(role or "")
 
 
 def read_site(where):
@@ -1460,6 +1487,7 @@ EVENTS = Quartz.CGEventSourceCreate(Quartz.kCGEventSourceStateCombinedSessionSta
 MARKERS = ("org.nspasteboard.TransientType", "org.nspasteboard.AutoGeneratedType", "org.nspasteboard.ConcealedType",
            "de.petermaurer.TransientPasteboardType")  # managers differ in which one they honour
 COMMAND_V = Quartz.kCGEventFlagMaskCommand | 0x08  # with the "left ⌘" device bit that some toolkits look at
+SHIFT_RETURN = Quartz.kCGEventFlagMaskShift | 0x02  # likewise, the "left ⇧" bit
 OURS = "org.hark.transcript"    # a pasteboard type nobody else writes: how our own text is recognised later
 QUIET, FLOOR, NOTICE = 0.3, 0.8, 3.0    # seconds: the old clipboard returns this long after the text was read,
                                         # at the earliest after FLOOR; unread for NOTICE, the paste went nowhere
@@ -1472,6 +1500,13 @@ def press(key_code, flags):
         Quartz.CGEventPost(Quartz.kCGSessionEventTap, event)
 
 
+def hold_shift(down):
+    """The left ⇧ key goes down, or comes up: a key press of its own, as from a keyboard."""
+    event = Quartz.CGEventCreateKeyboardEvent(EVENTS, 56, down)
+    Quartz.CGEventSetFlags(event, SHIFT_RETURN if down else 0)
+    Quartz.CGEventPost(Quartz.kCGSessionEventTap, event)
+
+
 def key_for(letter, fallback):
     """The key that gives ⌘+letter in the keyboard layout in use (Dvorak and AZERTY move V and C)."""
     for code in range(50):
@@ -1480,6 +1515,249 @@ def key_for(letter, fallback):
         if Quartz.CGEventKeyboardGetUnicodeString(event, 4, None, None)[1] == letter:
             return code
     return fallback
+
+
+def tap(text):
+    """One key press that carries `text` in place of its key's own character: the app in front
+    takes it as typed text, whatever the keyboard layout is."""
+    for down in (True, False):
+        event = Quartz.CGEventCreateKeyboardEvent(EVENTS, 0, down)
+        Quartz.CGEventSetFlags(event, 0)  # (see press)
+        if down:  # (on the way up as well, some apps take the text twice; with no key-up at all, others see a key held down)
+            Quartz.CGEventKeyboardSetUnicodeString(event, len(text.encode("utf-16-le")) // 2, text)  # the length in UTF-16 units
+        Quartz.CGEventPost(Quartz.kCGSessionEventTap, event)
+
+
+def strokes(text, limit=None):
+    """A text as what is typed for it: runs of at most `limit` UTF-16 units (what one key press
+    carries) and "\n" where a line ends. A run is not cut inside a character as macOS sees it — an
+    emoji with its joiners and skin tone, a flag, a letter with its accents, a conjunct: cut apart
+    there, a half of two units is lost and other halves may show as two."""
+    limit = limit or CARRIED
+
+    def units(piece):
+        return sum(2 if ord(char) > 0xFFFF else 1 for char in piece)
+    out = []
+    for number, line in enumerate(text.replace("\r\n", "\n").replace("\r", "\n").split("\n")):
+        if number:
+            out.append("\n")
+        whole, at, run = NSString.stringWithString_(line).nsstring(), 0, ""
+        while at < whole.length():
+            span = whole.rangeOfComposedCharacterSequenceAtIndex_(at)
+            end = max(span.location + span.length, at + 1)
+            seen = str(whole.substringWithRange_((at, end - at)))  # from `at`: for a flag with a mark after it, macOS begins the next one inside the last
+            at = end
+            for piece in seen if span.length > limit else [seen]:  # (longer than a key press carries: cut after all, between code points)
+                if run and units(run) + units(piece) > limit:
+                    out.append(run)
+                    run = ""
+                run += piece
+        if run:
+            out.append(run)
+    return out
+
+
+# What Accessibility calls a focused thing that takes no text: key presses there are shortcuts (a mail page archives on
+# "e"), while a paste does nothing and Hark can say so; and what it calls one that surely takes text.
+NOT_TEXT = ("AXButton", "AXLink", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuButton", "AXImage", "AXStaticText", "AXHeading",
+            "AXList", "AXOutline", "AXTable", "AXRow", "AXBrowser", "AXTabGroup", "AXSlider", "AXToolbar")
+TEXT_FIELDS = ("AXTextArea", "AXTextField", "AXComboBox")
+ONE_LINE = ("AXTextField", "AXComboBox")  # here Shift+Return, like Return, sends the form or opens the address
+# Apps that get a paste unless [inserts] says otherwise, because typed text is known to arrive wrong: a program in a
+# terminal takes a paste as text but key presses as commands, and some garble fast key presses; code editors have such
+# a terminal inside (and close brackets by themselves); Zed and Word read the key, not the text it carries. Like
+# TERMINALS and BROWSERS, each stands for every identifier that begins with it (a preview build, JetBrains' many).
+EDITORS = ("com.microsoft.VSCode", "com.vscodium", "com.todesktop.230313mzl4w4u92", "com.exafunction.windsurf", "dev.zed.Zed", "com.jetbrains",
+           "com.google.android.studio")
+# A window onto another computer passes on which key was pressed, not the text it carries: typed text arrives there as
+# "aaaa". A paste works where that computer shares the clipboard; where it does not, [inserts] says "keys".
+REMOTE = ("com.vmware.fusion", "com.vmware.horizon", "com.parallels.", "com.utmapp.UTM", "org.virtualbox.app.VirtualBox", "com.microsoft.rdc.",
+          "com.apple.ScreenSharing", "com.citrix.receiver", "com.realvnc.vncviewer", "com.teamviewer.TeamViewer", "com.amazon.workspaces",
+          "com.p5sys.jump.mac.viewer")
+PASTED = (*TERMINALS, *EDITORS, *REMOTE, "com.microsoft.Word")
+
+
+def terminal(bundle):
+    """Is this app a terminal, whichever build of it?"""
+    return bundle.startswith(TERMINALS)
+
+
+def asked_for(where, config):
+    """What [inserts] says for this place, or None: for the page before a domain above it, for a
+    website before the browser — as [styles] is read (style_for)."""
+    site = getattr(where, "site", "")
+    domains = [site[at:] for at in range(len(site)) if at == 0 or site[at - 1] == "."]
+    chosen = {name.lower(): way for name, way in config.inserts.items()}
+    return next((chosen[name] for name in (*domains, where.app.lower(), where.bundle.lower()) if name in chosen), None)
+
+
+def way_in(text, where, config, enter=False):
+    """How `text` goes into the app `where`: "type", "keys" or "paste". Where [inserts] says "keys"
+    for that very app or website, key by key whatever has the focus: it is a screen of another
+    computer, which Accessibility calls anything but a text field, and a paste does not get through
+    to it. Otherwise key by key or typed (`insert`, [inserts]) where typed() allows it."""
+    if where is None:
+        return "paste"
+    asked = asked_for(where, config)
+    if asked == "keys":
+        return "keys"
+    if not typed(text, where, config, enter):
+        return "paste"
+    return "keys" if (asked or config.insert) == "keys" else "type"
+
+
+def typed(text, where, config, enter=False):
+    """Is `text` typed into the app `where` (frontmost, focus_kind, read_site), or does it go in with ⌘V?
+    What [inserts] says for that app or website, else `insert`. Where that is not "paste", still a paste where
+    typing would do harm:
+    - while the focus is on something that takes no text; in a browser, where a paste always works
+      and a page has shortcuts, on anything that is not known to be a text field;
+    - when Return is to follow (`enter`), unless a text field is known to have the focus: typed text
+      is acknowledged by nobody, and Return must not be pressed after a text that went nowhere;
+    - for a tab, which as a key moves the focus;
+    - for line breaks where their key means something else: in a terminal (a code editor has one
+      inside) Return runs the line, in a web page or a one-line field Shift+Return can send, run or submit;
+    - in the apps of PASTED, unless [inserts] says "type" for that very app."""
+    if where is None:  # no app is in front: nobody to watch while typing; ⌘V it is, as it always was
+        return False
+    asked = asked_for(where, config)
+    kind, lines, browser = getattr(where, "kind", ""), "\n" in text or "\r" in text, where.bundle.startswith(BROWSERS)
+    if (asked or config.insert) == "paste" or kind in NOT_TEXT or (browser or enter) and kind not in TEXT_FIELDS:
+        return False
+    if any(char < " " and char not in "\r\n" for char in text) or where.bundle.startswith(PASTED) and asked != "type":
+        return False
+    return not lines or not (browser or where.bundle.startswith((*TERMINALS, *EDITORS)) or kind in ONE_LINE)
+
+
+SOURCES = {}  # the system's functions that tell which keyboard input source is selected, once loaded
+
+
+def plain_keyboard():
+    """Is a keyboard layout selected, and not an input method (Pinyin, Kana, Hangul …)? An input
+    method sees every key press before the app does, ours too, and what it makes of a key press that
+    carries a whole text is untried: then the text is pasted. Where macOS does not tell (logged
+    once), the text is typed as the setting says. Main thread."""
+    if SOURCES.get("failed"):
+        return True
+    try:
+        if not SOURCES:
+            toolbox = NSBundle.bundleWithPath_("/System/Library/Frameworks/Carbon.framework/Versions/A/Frameworks/HIToolbox.framework")
+            objc.loadBundleFunctions(toolbox, SOURCES, [("TISCopyCurrentKeyboardInputSource", b"@"), ("TISGetInputSourceProperty", b"@@@")])
+            objc.loadBundleVariables(toolbox, SOURCES, [("kTISPropertyInputSourceType", b"@"), ("kTISTypeKeyboardLayout", b"@"),
+                                                        ("kTISPropertyUnicodeKeyLayoutData", b"@")])
+        selected = SOURCES["TISCopyCurrentKeyboardInputSource"]()
+        return SOURCES["TISGetInputSourceProperty"](selected, SOURCES["kTISPropertyInputSourceType"]) == SOURCES["kTISTypeKeyboardLayout"]
+    except Exception as problem:  # (a macOS that names these otherwise)
+        log(f"could not tell the keyboard input source: {problem}")
+        SOURCES["failed"] = True  # not tried, and not reported, again
+        return True
+
+
+LAYOUT = {}  # the system's functions that tell which character a key gives, once loaded
+# Spellings for what no key gives: the marks the clean-up writes, and letters that do not come apart into a letter and its accent.
+PLAINER = {"‘": "'", "’": "'", "‚": ",", "′": "'", "“": '"', "”": '"', "„": '"', "″": '"', "«": '"', "»": '"', "–": "-", "—": "-", "−": "-",
+           "\t": " ", "ß": "ss", "æ": "ae", "Æ": "AE", "œ": "oe", "Œ": "OE", "ø": "o", "Ø": "O", "ł": "l", "Ł": "L", "×": "x"}
+
+
+def key_map():
+    """Which key gives each character in the keyboard layout in use: {character: (key code, with ⇧)},
+    alone before with ⇧, and with no other modifier (on the other computer Option is Alt, and opens
+    a menu). A dead key gives nothing here. Empty where macOS does not tell (logged). Main thread,
+    after plain_keyboard() said yes."""
+    try:
+        if not LAYOUT:
+            carbon = ctypes.CDLL("/System/Library/Frameworks/Carbon.framework/Carbon")
+            carbon.LMGetKbdType.restype = ctypes.c_uint8
+            carbon.UCKeyTranslate.restype = ctypes.c_int32
+            carbon.UCKeyTranslate.argtypes = [ctypes.c_char_p, ctypes.c_uint16, ctypes.c_uint16, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+                                              ctypes.POINTER(ctypes.c_uint32), ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_uint16)]
+            LAYOUT.update(translate=carbon.UCKeyTranslate, keyboard=carbon.LMGetKbdType)
+        layout = bytes(SOURCES["TISGetInputSourceProperty"](SOURCES["TISCopyCurrentKeyboardInputSource"](), SOURCES["kTISPropertyUnicodeKeyLayoutData"]))
+        keys = {}
+        for shifted in (False, True):
+            for code in range(51):  # the keys that print; the number pad's come after
+                dead, count, text = ctypes.c_uint32(0), ctypes.c_ulong(0), (ctypes.c_uint16 * 4)()
+                failed = LAYOUT["translate"](layout, code, 0, 2 if shifted else 0, LAYOUT["keyboard"](), 0, ctypes.byref(dead), 4, ctypes.byref(count), text)
+                if not failed and count.value == 1 and not dead.value and chr(text[0]) >= " ":
+                    keys.setdefault(chr(text[0]), (code, shifted))
+        return keys
+    except Exception as problem:  # (no input source read yet, a layout without this table, a macOS that names these otherwise)
+        log(f"could not read the keyboard layout: {problem}")
+        return {}
+
+
+def key_strokes(text, keys=None):
+    """`text` as presses of real keys, for type_out: (key code, flags) for a key, True and False for
+    ⇧ going down and coming up around the keys that need it, as a person types — a window onto
+    another computer passes on the keys, and that computer makes the characters. A line break is
+    Shift+Return. A character that no key gives goes as a plainer spelling (’ as ', é as e), or is
+    left out (an emoji) and counted in the log. Nothing where the layout is unknown."""
+    keys = key_map() if keys is None else keys
+    out, held, left_out = [], False, 0
+    for char in text.replace("\r\n", "\n").replace("\r", "\n") if keys else "":
+        plainer = char if char in keys else PLAINER.get(char) or "".join(part for part in unicodedata.normalize("NFKD", char) if not unicodedata.combining(part))
+        found = [(36, True)] if char == "\n" else [keys[part] for part in plainer] if all(part in keys for part in plainer) else []
+        left_out += not found
+        for code, shifted in found:
+            if shifted != held:
+                out.append(shifted)
+                held = shifted
+            out.append((code, SHIFT_RETURN if shifted else 0))
+    if left_out:
+        log(f"key by key: {left_out} of {len(text)} characters have no key on this keyboard and were left out")
+    return out + [False] * held
+
+
+CARRIED = 16   # UTF-16 units of text in one key press: macOS passes on 20 at the most
+BEAT = 0.008   # seconds from one key press of a typed text to the next: posted all at once, a busy app drops some or mixes them up
+WAYS = {"type": "typed", "keys": "typed key by key", "paste": "pasted"}  # for the log
+TYPING = None  # the text that is being typed right now, until a beat after its last key press (see type_out)
+
+
+def type_out(text, alive, stopped, keys=None):
+    """Types `text` at the cursor, a key press per beat; a line break is Shift+Return, which is a new
+    line where Return alone would send the message. With `keys` (key_strokes), those presses of real
+    keys in its place. Nothing touches the clipboard. `alive()` is asked before every key press: once
+    it says no (another app came to the front), the rest is not typed, ⇧ is let go, and `stopped()`
+    is called. Unlike a paste, typed text is not acknowledged by anybody: whether it arrived is not known."""
+    global TYPING
+    job = SimpleNamespace(left=deque(strokes(text) if keys is None else keys), clock=None, shift=False)
+
+    def play(stroke):
+        if isinstance(stroke, bool):
+            hold_shift(stroke)
+            job.shift = stroke
+        elif isinstance(stroke, tuple):
+            press(*stroke)
+        elif stroke == "\n":
+            press(36, SHIFT_RETURN)
+        else:
+            tap(stroke)
+
+    def beat():
+        global TYPING
+        failed = None
+        try:
+            if job.left and alive():
+                return play(job.left.popleft())
+        except Exception as problem:  # it must not go on failing every beat, nor leave TYPING set: nothing would be inserted ever again
+            failed = problem
+        job.clock.invalidate()
+        if TYPING is job:
+            TYPING = None
+        try:
+            if job.shift:  # stopped between ⇧ down and ⇧ up: it must not stay down for what the user types next
+                job.shift = False
+                hold_shift(False)
+        except Exception as problem:
+            failed = failed or problem
+        if job.left or failed:
+            stopped()
+        if failed:
+            raise failed
+    TYPING = job
+    job.clock = timer(BEAT, beat, repeats=True)
+    beat()
 
 
 def modifiers_down():
@@ -1546,8 +1824,8 @@ COPYING = False  # a ⌘C of ours is out: no paste until its answer has been rea
 
 
 def landed():
-    """Has the app in front taken the text that was pasted last?"""
-    if COPYING:
+    """Has the app in front taken the text that was pasted last, and is the last typed text out?"""
+    if COPYING or TYPING is not None:
         return False
     if LENT is None:
         return True
@@ -2171,7 +2449,7 @@ class Hark:
         if chord and self.state == "idle":
             if when - chord[1] < self.DOUBLE_TAP and can_control() and not secure_input() and not locked():
                 if chord[0] == SHIFT and self.recent:
-                    self.insert(self.recent[0].text.rstrip("\n"))  # (the ⌘V waits for ⇧ to come up)
+                    self.insert(self.recent[0].text.rstrip("\n"))  # (it waits for ⇧ to come up)
                 elif chord[0] == OPTION and self.polisher is not None and self.config.transforms:
                     self.transform(str(next(iter(self.config.transforms.values()))))
         elif self.ignore_up:
@@ -2306,10 +2584,10 @@ class Hark:
         """The screen locked, the Mac is going to sleep, or another user took over: stop listening,
         and keep the text rather than pasting it into something nobody is looking at."""
         if self.outbox:      # parts and a Return still waiting their turn would go to the lock screen
-            log("locked or going to sleep — what was still to be pasted is under Recent in the menu")
+            log("locked or going to sleep — what was still to be inserted is under Recent in the menu")
         self.outbox.clear()
         if self.state != "idle":
-            log("locked or going to sleep — recording ended; its text is under Recent in the menu, not pasted")
+            log("locked or going to sleep — recording ended; its text is under Recent in the menu, not inserted")
             self.finish(insert=False)
 
     def take(self, command, insert=True, instruction=""):
@@ -2503,7 +2781,7 @@ class Hark:
         if not take.insert:
             return
         if locked():
-            log("the screen is locked — the text is under Recent in the menu, not pasted")
+            log("the screen is locked — the text is under Recent in the menu, not inserted")
             return
         if not can_control():
             if text:
@@ -2516,14 +2794,15 @@ class Hark:
                 return self.keep(text, "The app changed — the answer is on the clipboard")
             where, enter = front, False  # another app is in front now: nothing is known about its cursor, and Return was not meant for it
         self.insert(text if take.command else fit(text, where, self.config.trailing_space, style_for(self.config, where), dictionary(self.config)), enter,
-                    split=where is not None and where.bundle in TERMINALS, stay=take.command)
+                    split=where is not None and terminal(where.bundle), stay=take.command, where=where)
         if self.config.sounds:
             play("Pop")
 
-    def insert(self, text, enter=False, split=False, stay=False):
-        """⌘V for the text (in parts, where one big paste would be folded away), then Return if
-        asked — each only once the app in front has taken what went before: the clipboard must still
-        hold a text when its ⌘V is acted upon, and Return must never be pressed on its own."""
+    def insert(self, text, enter=False, split=False, stay=False, where=None):
+        """The text goes in: typed, or (the setting, and see typed()) with ⌘V, in parts where one
+        big paste would be folded away. Then Return if asked — each only once what went before is
+        out and taken: the clipboard must still hold a text when its ⌘V is acted upon, and Return
+        must never be pressed on its own. `where` is what the dictation knew of the place it goes to."""
         now = frontmost()
         meant = now.pid if now is not None else None  # the app in front as this insertion is asked for: the only one its Return is for
         batch = SimpleNamespace(pid=meant if stay else None, sent=0)  # this insertion: its parts, its Return, and the app its first part
@@ -2535,7 +2814,7 @@ class Hark:
                 pid = front.pid if front is not None else None
                 if locked():               # (the notification that empties the outbox may still be on its way)
                     self.outbox.clear()
-                    return log("the screen is locked — what was still to be pasted is under Recent in the menu")
+                    return log("the screen is locked — what was still to be inserted is under Recent in the menu")
                 if batch.pid is None:
                     batch.pid = pid
                 if pid != batch.pid or last and pid != meant:  # the user has moved to another app: the rest must not follow them there
@@ -2547,12 +2826,48 @@ class Hark:
                 batch.sent += 1
                 action()
             return run
-        for part in pieces(text) if split else [text] if text else []:
-            self.outbox.append((batch, step(lambda part=part: paste(part, self.config.restore_clipboard, lambda kept=True: self.missed(kept, batch), text))))
+        def still():
+            front = frontmost()
+            return front is not None and front.pid == batch.pid and not locked()
+
+        def pasting(part):
+            return step(lambda: paste(part, self.config.restore_clipboard, lambda kept=True: self.missed(kept, batch), text))
+
+        def text_in():
+            """Typed or pasted: decided now, for the app that is in front now and what has the focus there —
+            the text may have waited (a key still held, an earlier insertion), and the app may be another."""
+            place = frontmost()
+            if place is not None:
+                known = where if where is not None and where.pid == place.pid else place
+                place = SimpleNamespace(**{**vars(known), "kind": focus_kind(place.pid) or getattr(known, "kind", ""), "site": ""})
+                read_site(place)  # (anew as well: the tab may be another)
+            way = way_in(text, place, self.config, enter)
+            if way != "paste" and not plain_keyboard():
+                way = "paste"  # an input method takes every key press before the app does
+            keys = key_strokes(text) if way == "keys" else None
+            if way == "keys" and not keys:
+                way = "paste"  # (the layout was not readable, or the text has no character with a key)
+            if place is not None:  # which way, and what the place looked like: the answer to "why was this pasted?", and the name for [inserts]
+                log(f"{WAYS[way]} into {place.app} ({', '.join(filter(None, (place.kind or 'focus unknown', place.site)))})")
+            if way != "paste":
+                return type_out(text, still, lambda: self.halted(batch, text), keys)
+            first, *rest = pieces(text) if split or place is not None and terminal(place.bundle) else [text]
+            self.outbox.extendleft((batch, pasting(part)) for part in reversed(rest))  # ahead of this insertion's Return and of the next insertion
+            paste(first, self.config.restore_clipboard, lambda kept=True: self.missed(kept, batch), text)
+        if text:
+            self.outbox.append((batch, step(text_in)))
         if enter:
             self.outbox.append((batch, step(lambda: press(36, 0), last=True)))
         self.asked = time.monotonic()
         self.pump()
+
+    def halted(self, batch, text):
+        """A text was being typed when another app came to the front or the screen was locked: the
+        rest of it and what was to follow (its Return) stay unsent, and the whole text is kept."""
+        self.outbox = deque(entry for entry in self.outbox if entry[0] is not batch)
+        if locked():
+            return log("the screen is locked — the text was typed in part; all of it is under Recent in the menu")
+        self.keep(text, "Stopped part-way — the whole text is on the clipboard")
 
     def keep(self, text, note):
         """Puts a text on the clipboard once no ⌘C or ⌘V of ours is out: before that it would be
@@ -2585,7 +2900,7 @@ class Hark:
             except Exception:              # what was to follow must not go in without it, least of all the Return
                 log("internal error:\n" + traceback.format_exc())
                 self.outbox = deque(entry for entry in self.outbox if entry[0] is not batch)
-                self.flash("Not pasted — the text is under Recent")
+                self.flash("Not inserted — the text is under Recent")
             self.asked = time.monotonic()
         if self.outbox and self.pumping is None:
             self.pumping = timer(0.05, self.pump, repeats=True)
@@ -2710,7 +3025,7 @@ class Hark:
         if self.polisher is not None:
             add(f"Hold {self.label}+{self.command_label} to edit the selection by voice")
         if self.family == FN:
-            add(f"Tap {self.label} with ⇧ held to paste the last transcript again" + (
+            add(f"Tap {self.label} with ⇧ held to insert the last transcript again" + (
                 f", with ⌥ for “{next(iter(config.transforms))}”" if self.polisher is not None and config.transforms else ""))
         add(f"Speech: {self.engine_status}")
         add(f"Clean-up model: {self.polisher.label if self.polisher is not None else self.polisher_status}")
@@ -2741,7 +3056,7 @@ class Hark:
             for name, instruction in config.transforms.items():
                 add(str(name), lambda instruction=str(instruction): self.transform(instruction), to=transforms)
         last = self.recent[0] if self.recent else None
-        add("Paste Last Transcript", (lambda: timer(0.1, lambda: self.insert(last.text.rstrip("\n")))) if last and can_control() else None)
+        add("Insert Last Transcript", (lambda: timer(0.1, lambda: self.insert(last.text.rstrip("\n")))) if last and can_control() else None)
         add("Copy Last Transcript", (lambda: copy(last.text)) if last else None)
         if self.dropped:
             add("Recover Cancelled Dictation", lambda: timer(0.1, self.recover))  # (once the menu has closed)
@@ -2895,7 +3210,7 @@ def doctor(config):
             print("  Hark is running, but under no app: it was started from a shell that belongs to none (an AI coding agent's, for one). "
                   "The next two lines say what the running Hark found")
             fixes = [f"stop Hark (./hark stop), then {proper}"] * 2
-        report(allowed, "Accessibility (watch the hotkey, paste, read the cursor's surroundings)", "enabled" if allowed else "not enabled", fixes[0])
+        report(allowed, "Accessibility (watch the hotkey, type or paste, read the cursor's surroundings)", "enabled" if allowed else "not enabled", fixes[0])
         report(state == "allowed", "Microphone", state if state in ("allowed", "denied") else "not answered yet — macOS is asking for it", fixes[1])
     elif not mine and pid is None:
         report(False, "Permissions", "this shell belongs to no app (it is an AI coding agent's, or a background job's), so a Hark started from here "
@@ -2909,7 +3224,7 @@ def doctor(config):
         if pid is not None and theirs is None:
             print(f"! Hark is running (pid {pid}) but left no record of its app (it was started before Hark kept one): the next two lines speak for "
                   f"{HOST_NAME} only. If Hark was started from another app they say nothing about it; ./hark restart in Hark's own app makes it keep the record")
-        report(can_control(), "Accessibility (watch the hotkey, paste, read the cursor's surroundings)", "enabled" if can_control() else "not enabled",
+        report(can_control(), "Accessibility (watch the hotkey, type or paste, read the cursor's surroundings)", "enabled" if can_control() else "not enabled",
                f"System Settings → Privacy & Security → Accessibility → enable {HOST_NAME}")
         state = microphone()
         if state == "ask" and theirs is not None:  # Hark runs under this app and asked when it started: the question is still open

@@ -178,7 +178,7 @@ test.skipIf(!PYTHON)("a replacement and a snippet: added, edited, removed — on
 
 test.skipIf(!PYTHON)("settings: a choice and two switches — on the page and in config.toml", async () => {
   await choose("Settings");
-  expect(all("legend")).toEqual(["Clean-up", "Style", "On or off"]);
+  expect(all("legend")).toEqual(["Clean-up", "Style", "Insertion", "On or off"]);
   expect(field("Light").checked).toBe(true);
   expect(field("Sounds").checked).toBe(true);
   expect(field("End with a space").checked).toBe(true);
